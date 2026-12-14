@@ -58,9 +58,41 @@ class MainWindow(QMainWindow):
         self.export_database_action = data_menu.addAction("Export Database...")
         self.export_bundle_action = data_menu.addAction("Export Portable Bundle...")
         self.import_bundle_action = data_menu.addAction("Import Portable Bundle...")
+        data_menu.addSeparator()
+        self.change_library_action = data_menu.addAction("Change managed library...")
         self.export_database_action.triggered.connect(lambda: self._export_data(False))
         self.export_bundle_action.triggered.connect(lambda: self._export_data(True))
         self.import_bundle_action.triggered.connect(self._import_bundle)
+        self.change_library_action.triggered.connect(self._change_managed_library)
+        self.show_home()
+
+    def _change_managed_library(self) -> None:
+        selected = QFileDialog.getExistingDirectory(
+            self, "Change managed library", str(self.paths.managed_library_root),
+            QFileDialog.Option.ShowDirsOnly,
+        )
+        if not selected:
+            return
+        root = Path(selected).resolve()
+        if root == self.paths.managed_library_root.resolve():
+            return
+        answer = QMessageBox.question(
+            self, "Change managed library",
+            "Tracking data will stay in this database. Choose the managed library "
+            "folder containing your problem sheets, solutions and past papers. "
+            "Files absent from the selected folder will appear as missing.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Cancel,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        self.paths = ApplicationPaths(self.paths.data_dir, root)
+        self.paths.ensure_created()
+        self.preferences.save_managed_library_root(str(root))
+        self.undo_stack.clear()
+        self.library_service = LibraryService(self.tracking_service.database, root)
+        self.history = NavigationHistory()
+        self.expanded_home_roots.clear()
         self.show_home()
 
     def _capture_destination(self) -> None:
@@ -261,6 +293,11 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     application = QApplication(list(argv) if argv is not None else sys.argv)
     paths = ApplicationPaths.default()
+    preferences = UiPreferences()
+    paths = ApplicationPaths(
+        paths.data_dir,
+        Path(preferences.managed_library_root(str(paths.managed_library_root))),
+    )
     paths.ensure_created()
     database = Database(paths.database_path)
     database.initialize()
@@ -268,6 +305,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     library_service = LibraryService(database, paths.managed_library_root)
 
     tracking_service = TrackingService(database)
-    window = MainWindow(paths, tracking_service, library_service)
+    window = MainWindow(paths, tracking_service, library_service, preferences=preferences)
     window.show()
     return application.exec()

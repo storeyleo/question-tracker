@@ -16,6 +16,9 @@ dev = [
     "pytest>=8,<10",
     "pytest-qt>=4.5,<5",
 ]
+build = [
+    "pyinstaller>=6,<7",
+]
 
 [project.gui-scripts]
 question-tracker = "question_tracker.app:main"

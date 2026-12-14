@@ -36,19 +36,21 @@ def test_defaults_match_milestone_7(settings):
         "attempt_stack_offset": 4,
         "hierarchy_heading_text_size": 10,
         "hierarchy_line_thickness": 1,
+        "label_text_size": 10,
+        "label_text_colour": "#202124",
     }
     assert load_tracker_appearance(settings) == DEFAULT_APPEARANCE
-    assert TRACKER_METRICS.stack_width == 70
-    assert TRACKER_METRICS.cell_width == 78
+    assert TRACKER_METRICS.stack_width == 58
+    assert TRACKER_METRICS.cell_width == 66
     assert DEFAULT_ZOOM_PERCENT == 60
 
 
-def test_all_five_settings_round_trip(settings):
+def test_all_appearance_settings_round_trip(settings):
     appearance = TrackerAppearance(64, 8, 6, 12, 2)
     save_tracker_appearance(appearance, settings)
     reopened = QSettings(settings.fileName(), QSettings.Format.IniFormat)
     assert load_tracker_appearance(reopened) == appearance
-    assert len(reopened.allKeys()) == 5
+    assert len(reopened.allKeys()) == 7
 
 
 def test_reset_restores_only_appearance_defaults(settings):
@@ -70,8 +72,8 @@ def test_malformed_values_fall_back(settings, malformed):
 @pytest.mark.parametrize(
     ("raw", "expected"),
     [
-        ("-100", TrackerAppearance(1, 0, 0, 1, 1)),
-        ("999999999999999999999999", TrackerAppearance(256, 128, 64, 96, 16)),
+        ("-100", TrackerAppearance(1, 0, 0, 1, 1, 6)),
+        ("999999999999999999999999", TrackerAppearance(256, 128, 64, 96, 16, 32)),
     ],
 )
 def test_out_of_range_values_are_clamped(settings, raw, expected):
@@ -119,8 +121,9 @@ def test_tracker_consumes_settings_and_shared_cells_keep_defaults(
     cell = screen.question_cells[question.id]
     buttons = [cell.findChild(QPushButton, f"attemptButton-{item.id}") for item in attempts]
     assert buttons[0].width() == buttons[0].height() == scaled(appearance.question_box_size)
-    assert buttons[0].x() == buttons[0].y() == scaled(4)
-    assert buttons[1].x() == buttons[1].y() == scaled(4 + appearance.attempt_stack_offset)
+    assert buttons[0].x() == buttons[1].x() == scaled(4)
+    assert buttons[0].y() == scaled(4)
+    assert buttons[1].y() == scaled(4 + appearance.attempt_stack_offset)
     heading = screen.hierarchy_headings[question.id]
     assert heading.font().pixelSize() == scaled(appearance.hierarchy_heading_text_size)
     assert heading.line_thickness == scaled(appearance.hierarchy_line_thickness)
@@ -129,9 +132,10 @@ def test_tracker_consumes_settings_and_shared_cells_keep_defaults(
     compact_cell = QuestionCell(cell.column, 0.65)
     qtbot.addWidget(compact_cell)
     compact_button = compact_cell.findChild(QPushButton, f"attemptButton-{attempts[1].id}")
-    assert compact_cell.width() == round(78 * 0.65)
+    assert compact_cell.width() == round(66 * 0.65)
     assert compact_button.width() == round(50 * 0.65)
-    assert compact_button.x() == compact_button.y() == round(8 * 0.65)
+    assert compact_button.x() == round(4 * 0.65)
+    assert compact_button.y() == round(8 * 0.65)
 
 
 @pytest.mark.parametrize("status", [None, *AttemptStatus])
@@ -192,9 +196,9 @@ def test_main_history_is_bounded_scaled_and_preserved(qtbot, qapp, tracking_serv
     assert main.attempt_stack.height() == round((50 + 8 + 4 * 6) * scale)
     assert compact.attempt_stack.height() == round((50 + 8 + 11 * 6) * scale)
     assert all(button.width() == button.height() == round(50 * scale) for button in buttons)
-    assert buttons[0].x() == buttons[0].y() == round(4 * scale)
-    assert buttons[-1].x() == buttons[-1].y() == round((4 + 4 * 6) * scale)
-    assert all(first.x() <= second.x() for first, second in zip(buttons, buttons[1:]))
+    assert buttons[0].x() == buttons[-1].x() == round(4 * scale)
+    assert buttons[0].y() == round(4 * scale)
+    assert buttons[-1].y() == round((4 + 4 * 6) * scale)
     overlap = buttons[0].geometry().intersected(buttons[-1].geometry())
     assert not overlap.isEmpty()
     assert main.attempt_stack.childAt(overlap.center()) is buttons[-1]

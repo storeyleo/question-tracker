@@ -29,7 +29,10 @@ def test_dialog_apply_cancel_reset_and_ok(qtbot, store):
     qtbot.addWidget(dialog)
     applied = []
     dialog.appearance_applied.connect(applied.append)
-    assert {name: control.value() for name, control in dialog.controls.items()} == asdict(saved)
+    assert {name: control.value() for name, control in dialog.controls.items()} == {
+        name: value for name, value in asdict(saved).items() if name != "label_text_colour"
+    }
+    assert dialog.label_colour_button.property("colour") == saved.label_text_colour
     dialog.controls["question_box_size"].setValue(80)
     qtbot.mouseClick(dialog.buttons.button(QDialogButtonBox.StandardButton.Apply), Qt.MouseButton.LeftButton)
     assert load_tracker_appearance(store).question_box_size == 80
@@ -41,7 +44,9 @@ def test_dialog_apply_cancel_reset_and_ok(qtbot, store):
     qtbot.addWidget(reopened)
     assert reopened.controls["question_box_size"].value() == 80
     qtbot.mouseClick(reopened.buttons.button(QDialogButtonBox.StandardButton.RestoreDefaults), Qt.MouseButton.LeftButton)
-    assert {name: control.value() for name, control in reopened.controls.items()} == asdict(DEFAULT_APPEARANCE)
+    assert {name: control.value() for name, control in reopened.controls.items()} == {
+        name: value for name, value in asdict(DEFAULT_APPEARANCE).items() if name != "label_text_colour"
+    }
     assert load_tracker_appearance(store).question_box_size == 80
     qtbot.mouseClick(reopened.buttons.button(QDialogButtonBox.StandardButton.Ok), Qt.MouseButton.LeftButton)
     assert reopened.result() == QDialog.DialogCode.Accepted
@@ -54,12 +59,28 @@ def test_dialog_uses_validated_values_and_cancelled_reset_does_not_save(qtbot, s
     dialog = TrackerAppearanceDialog(settings=store)
     qtbot.addWidget(dialog)
     loaded = load_tracker_appearance(store)
-    assert {name: control.value() for name, control in dialog.controls.items()} == asdict(loaded)
+    assert {name: control.value() for name, control in dialog.controls.items()} == {
+        name: value for name, value in asdict(loaded).items() if name != "label_text_colour"
+    }
     for name, control in dialog.controls.items():
         assert (control.minimum(), control.maximum()) == tracker_appearance.tracker_appearance_bounds(name)
     qtbot.mouseClick(dialog.buttons.button(QDialogButtonBox.StandardButton.RestoreDefaults), Qt.MouseButton.LeftButton)
     qtbot.mouseClick(dialog.buttons.button(QDialogButtonBox.StandardButton.Cancel), Qt.MouseButton.LeftButton)
     assert load_tracker_appearance(store) == loaded
+
+
+def test_label_text_preferences_round_trip_and_apply(qtbot, store):
+    saved = TrackerAppearance(label_text_size=14, label_text_colour="#345678")
+    save_tracker_appearance(saved, store)
+    dialog = TrackerAppearanceDialog(settings=store)
+    qtbot.addWidget(dialog)
+    assert dialog.controls["label_text_size"].value() == 14
+    assert dialog.label_colour_button.property("colour") == "#345678"
+    dialog.controls["label_text_size"].setValue(17)
+    dialog._set_label_colour("#abcdef")
+    dialog.apply()
+    assert load_tracker_appearance(store).label_text_size == 17
+    assert load_tracker_appearance(store).label_text_colour == "#abcdef"
 
 
 def test_apply_from_tracker_preserves_data_selection_module_and_scroll(
@@ -97,6 +118,9 @@ def test_apply_from_tracker_preserves_data_selection_module_and_scroll(
 
     def apply_and_close(dialog):
         for name, value in asdict(changed).items():
+            if name == "label_text_colour":
+                dialog._set_label_colour(value)
+                continue
             dialog.controls[name].setValue(value)
         dialog.apply()
         return QDialog.DialogCode.Accepted

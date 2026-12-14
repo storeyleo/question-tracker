@@ -8,7 +8,7 @@ from question_tracker.domain.tracking import AttemptStatus, QuestionSetKind, Set
 from question_tracker.ui import tracker
 
 
-def test_section_progress_and_actions_use_their_own_question_set(
+def test_section_progress_has_no_duplicate_actions_and_toolbar_actions_remain(
     qtbot, monkeypatch, tracking_service, library_service
 ):
     monkeypatch.setattr(tracker, "load_tracker_appearance", lambda: DEFAULT_APPEARANCE)
@@ -17,13 +17,11 @@ def test_section_progress_and_actions_use_their_own_question_set(
     ) for name in ("Sheet One", "Sheet Two")]
     leaves = [tracking_service.create_question(item.id, "1") for item in sets]
     opened = []
-    edited = []
     screen = tracker.TrackerScreen(
         tracking_service, library_service, QUndoStack(), initial_question_set_id=sets[0].id,
         on_open_marking=lambda *args: opened.append(args),
     )
     qtbot.addWidget(screen)
-    monkeypatch.setattr(screen, "_edit_question_set", edited.append)
 
     def render():
         screen.module_snapshot = ModuleTrackerSnapshot(
@@ -41,11 +39,13 @@ def test_section_progress_and_actions_use_their_own_question_set(
     tracking_service.add_attempt(leaves[1].id, AttemptStatus.CORRECT)
     render()
     assert screen.findChild(QLabel, f"questionSetProgress-{sets[1].id}").text() == "Attempted 1/1   Complete   Mastered"
-    qtbot.mouseClick(screen.findChild(QPushButton, f"sectionEditQuestions-{sets[1].id}"), Qt.MouseButton.LeftButton)
-    qtbot.waitUntil(lambda: edited == [sets[1].id])
-    qtbot.mouseClick(screen.findChild(QPushButton, f"sectionOpenMarking-{sets[1].id}"), Qt.MouseButton.LeftButton)
-    qtbot.waitUntil(lambda: opened == [(sets[1].id, leaves[1].id)])
-    assert screen.selected_question_id == leaves[0].id
+    for item in sets:
+        assert screen.findChild(QPushButton, f"sectionEditQuestions-{item.id}") is None
+        assert screen.findChild(QPushButton, f"sectionOpenMarking-{item.id}") is None
+    screen.select_question(leaves[1].id)
+    qtbot.mouseClick(screen.open_marking_button, Qt.MouseButton.LeftButton)
+    assert opened == [(sets[1].id, leaves[1].id)]
+    assert screen.edit_questions_button.isEnabled()
     # These are the original controls; shortcut and selected-question behaviour
     # continue to be exercised by the existing tracker UI tests.
     for name in ("undo_button", "redo_button", "bookmark_button", "note_button",

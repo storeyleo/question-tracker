@@ -26,6 +26,12 @@ class UiPreferences:
         value = max(MIN_ZOOM_PERCENT, min(MAX_ZOOM_PERCENT, value))
         self.settings.setValue("ui/v1/tracker/zoom", value)
 
+    def managed_library_root(self, default: str) -> str:
+        return str(self.settings.value("storage/v1/managed_library_root", default))
+
+    def save_managed_library_root(self, path: str) -> None:
+        self.settings.setValue("storage/v1/managed_library_root", path)
+
     def bind_splitter(self, splitter: QSplitter, name: str, defaults: tuple[int, ...]) -> None:
         key = f"ui/v1/splitters/{name}"
         state = self.settings.value(key)

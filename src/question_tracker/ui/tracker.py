@@ -5,7 +5,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from PySide6.QtCore import QRect, QTimer, Qt, Signal
-from PySide6.QtGui import QAction, QColor, QDrag, QKeySequence, QPainter, QPainterPath, QPalette, QPen, QShortcut, QUndoStack
+from PySide6.QtGui import QAction, QColor, QDrag, QKeySequence, QPainter, QPalette, QPen, QShortcut, QUndoStack
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QAbstractSpinBox,
@@ -119,10 +119,7 @@ class TrackerMetrics:
 
     @property
     def stack_width(self) -> int:
-        return (
-            self.appearance.question_box_size + self.stack_margin
-            + self.attempt_max_x_steps * self.appearance.attempt_stack_offset
-        )
+        return self.appearance.question_box_size + self.stack_margin * 2
 
     @property
     def cell_width(self) -> int:
@@ -194,19 +191,20 @@ class HierarchyHeadingLabel(QLabel):
 class TopicBandLabel(QLabel):
     """Main-tracker annotation sized by its grid span, not its title."""
 
-    def __init__(self, text: str, colour: str, scale: float) -> None:
+    def __init__(self, text: str, colour: str, scale: float, appearance: TrackerAppearance = DEFAULT_APPEARANCE) -> None:
         super().__init__(text)
         self.topic_colour = QColor(colour)
         self.contrast_colour = QColor(contrasting_text_colour(colour))
         self.line_thickness = _scaled(TRACKER_METRICS.topic_line_thickness, scale)
         self._label_gap = _scaled(TRACKER_METRICS.cell_margin, scale)
         font = self.font()
-        font.setPixelSize(_scaled(TRACKER_METRICS.topic_text_size, scale))
+        font.setPixelSize(_scaled(appearance.label_text_size, scale))
         font.setBold(False)
         self.setFont(font)
         self.setToolTip(text)
-        self.setFixedHeight(_scaled(TRACKER_METRICS.topic_row_height, scale))
+        self.setFixedHeight(_scaled(max(TRACKER_METRICS.topic_row_height, appearance.label_text_size + 6), scale))
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.text_colour = QColor(appearance.label_text_colour)
 
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
@@ -218,12 +216,9 @@ class TopicBandLabel(QLabel):
             max(0, rect.width() - self._label_gap * 2),
         )
         baseline = rect.top() + (rect.height() - metrics.height()) / 2 + metrics.ascent()
-        path = QPainterPath()
-        path.addText(rect.left(), baseline, self.font(), text)
-        # Outline only the glyphs/line: keep the saved colour, without a filled card.
-        painter.setPen(QPen(self.contrast_colour, self.line_thickness))
-        painter.setBrush(self.topic_colour)
-        painter.drawPath(path)
+        painter.setPen(self.text_colour)
+        painter.setFont(self.font())
+        painter.drawText(rect.left(), round(baseline), text)
         line_start = rect.left() + metrics.horizontalAdvance(text) + self._label_gap
         if line_start < rect.right():
             painter.setPen(QPen(self.contrast_colour, self.line_thickness * 2))
@@ -282,12 +277,12 @@ class AttemptStackWidget(QWidget):
         for index, attempt_view in enumerate(column.attempts):
             attempt = attempt_view.attempt
             style = ATTEMPT_STYLES[attempt.status]
-            horizontal_offset = min(index, metrics.attempt_max_x_steps) * appearance.attempt_stack_offset
+            horizontal_offset = 0
             vertical_offset = index * appearance.attempt_stack_offset
             if refined:
                 # Keep all attempt widgets/history; compress long stacks into
                 # the existing horizontal offset budget on both axes.
-                horizontal_offset = vertical_offset = (
+                vertical_offset = (
                     index * visible_steps * appearance.attempt_stack_offset / max(1, history_steps)
                 )
             button = QPushButton("", self)
@@ -741,6 +736,7 @@ class TrackerScreen(QWidget):
         self._scroll_revision = 0
         self._attempt_history_open = False
         self._attempt_history_refresh_pending = False
+        self.bookmark_filter_type_id: str | None = None
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
 
         back_button = QPushButton("Back to Home")
@@ -763,14 +759,9 @@ class TrackerScreen(QWidget):
         undo_stack.canRedoChanged.connect(self.redo_button.setEnabled)
         undo_stack.indexChanged.connect(self._undo_stack_changed)
 
-        header = QHBoxLayout()
-        header.addWidget(back_button)
-        header.addWidget(heading)
-        header.addStretch()
         self.appearance_button = QPushButton("Appearance…")
         self.appearance_button.setObjectName("trackerAppearanceButton")
         self.appearance_button.clicked.connect(self._open_appearance)
-        header.addWidget(self.appearance_button)
 
         selected_controls = QHBoxLayout()
         for shortcut, status in STATUS_SHORTCUTS.items():
@@ -856,13 +847,22 @@ class TrackerScreen(QWidget):
         self.zoom_out_button.setEnabled(self.zoom_percent > MIN_ZOOM_PERCENT)
         self.zoom_in_button.setEnabled(self.zoom_percent < MAX_ZOOM_PERCENT)
         tracker_header = QHBoxLayout()
+        tracker_header.setSpacing(4)
+        tracker_header.addWidget(back_button)
+        tracker_header.addWidget(heading)
         tracker_header.addWidget(self.title_label)
+        self.bookmark_filter_combo = QComboBox()
+        self.bookmark_filter_combo.setObjectName("bookmarkFilterCombo")
+        self.bookmark_filter_combo.currentIndexChanged.connect(self._bookmark_filter_changed)
+        tracker_header.addWidget(QLabel("Show:"))
+        tracker_header.addWidget(self.bookmark_filter_combo)
         tracker_header.addStretch()
         tracker_header.addWidget(self.zoom_out_button)
         tracker_header.addWidget(self.zoom_label)
         tracker_header.addWidget(self.zoom_in_button)
         tracker_header.addWidget(self.edit_questions_button)
         tracker_header.addWidget(self.open_marking_button)
+        tracker_header.addWidget(self.appearance_button)
 
         self.tracker_scroll = QScrollArea()
         self.tracker_scroll.setObjectName("trackerScrollArea")
@@ -877,7 +877,6 @@ class TrackerScreen(QWidget):
         right = QWidget()
         right_layout = QVBoxLayout(right)
         right_layout.setContentsMargins(0, 0, 0, 0)
-        right_layout.addLayout(tracker_header)
         right_layout.addWidget(self.summary_label)
         right_layout.addWidget(self.tracker_scroll)
 
@@ -888,7 +887,9 @@ class TrackerScreen(QWidget):
         splitter.setSizes([270, 930])
 
         layout = QVBoxLayout(self)
-        layout.addLayout(header)
+        layout.setContentsMargins(6, 6, 6, 6)
+        layout.setSpacing(4)
+        layout.addLayout(tracker_header)
         layout.addLayout(selected_controls)
         layout.addWidget(splitter)
 
@@ -897,6 +898,7 @@ class TrackerScreen(QWidget):
                               lambda: self.selected_question_id, self.refresh_current)
         self._set_marking_enabled(False)
         self._populate_navigation(initial_question_set_id)
+        self._populate_bookmark_filter()
         if initial_question_set_id is not None:
             self.load_question_set(initial_question_set_id)
 
@@ -924,14 +926,17 @@ class TrackerScreen(QWidget):
     ) -> None:
         if self.current_question_set_id is None:
             return
+        self._populate_bookmark_filter()
         module_snapshot = build_module_tracker_snapshot(
             self.service,
             self.library_service,
             self.current_question_set_id,
         )
+        module_snapshot = self._filtered_snapshot(module_snapshot)
         self.module_snapshot = module_snapshot
         leaf_ids = [column.question.id for column in module_snapshot.columns]
-        if self.selected_question_id not in leaf_ids:
+        selection_changed = self.selected_question_id not in leaf_ids
+        if selection_changed:
             preferred_id = preferred_question_set_id or self.current_question_set_id
             preferred_snapshot = next(
                 (
@@ -953,6 +958,8 @@ class TrackerScreen(QWidget):
         if self.snapshot is None and module_snapshot.question_sets:
             self.snapshot = module_snapshot.question_sets[0]
         self._render_snapshot(module_snapshot)
+        if selection_changed and self.selected_question_id is not None:
+            self.select_question(self.selected_question_id, reveal=True)
 
     def select_question(self, question_id: str, reveal: bool = False) -> None:
         if question_id not in self.question_cells:
@@ -1019,6 +1026,8 @@ class TrackerScreen(QWidget):
         self.zoom_in_button.setEnabled(new_zoom < MAX_ZOOM_PERCENT)
         if self.module_snapshot is not None:
             self._render_snapshot(self.module_snapshot)
+            if self.selected_question_id is not None:
+                self.select_question(self.selected_question_id, reveal=True)
 
     def mark_selected(self, status: AttemptStatus, *, advance: bool = False) -> None:
         if self.selected_question_id is None:
@@ -1061,6 +1070,24 @@ class TrackerScreen(QWidget):
                 event.accept()
                 return
         super().keyPressEvent(event)
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        QTimer.singleShot(0, self, self._focus_tracker_if_safe)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        if self.selected_question_id in self.question_cells:
+            QTimer.singleShot(
+                0, self,
+                lambda: self.tracker_scroll.ensureWidgetVisible(
+                    self.question_cells[self.selected_question_id], 12, 12
+                ) if self.selected_question_id in self.question_cells else None,
+            )
+
+    def _focus_tracker_if_safe(self) -> None:
+        if not text_entry_has_focus():
+            self.setFocus(Qt.FocusReason.ActiveWindowFocusReason)
 
     def _render_snapshot(self, snapshot: ModuleTrackerSnapshot) -> None:
         horizontal_position = self.tracker_scroll.horizontalScrollBar().value()
@@ -1119,7 +1146,7 @@ class TrackerScreen(QWidget):
 
             label_band_row = row
             for span in question_set_snapshot.topic_spans:
-                label = TopicBandLabel(span.topic.title, span.topic.colour, scale)
+                label = TopicBandLabel(span.topic.title, span.topic.colour, scale, self.appearance)
                 label.setObjectName(
                     f"topicSpan-{span.topic.id}-{span.start_column}-{span.end_column}"
                 )
@@ -1132,7 +1159,7 @@ class TrackerScreen(QWidget):
                 )
                 grid.setRowMinimumHeight(
                     label_band_row,
-                    _scaled(metrics.topic_row_height + metrics.topic_spacing, scale),
+                    _scaled(max(metrics.topic_row_height, self.appearance.label_text_size + 6) + metrics.topic_spacing, scale),
                 )
             row += int(bool(question_set_snapshot.topic_spans))
 
@@ -1191,12 +1218,15 @@ class TrackerScreen(QWidget):
             row = attempt_row + 2
             grid.setRowMinimumHeight(row - 1, _scaled(metrics.section_padding, scale))
 
+        column_count = max(1, widest_set)
+        column_width = _scaled(metrics.cell_width, scale)
+        column_spacing = max(0, round(metrics.horizontal_spacing * scale))
+        margins = grid.contentsMargins()
         content.setMinimumWidth(
-            _scaled(
-                max(1, widest_set)
-                * (metrics.cell_width + metrics.horizontal_spacing),
-                scale,
-            )
+            margins.left()
+            + margins.right()
+            + column_count * column_width
+            + max(0, column_count - 1) * column_spacing
         )
         self.tracker_scroll.setWidget(content)
         if self.selected_question_id is not None:
@@ -1217,6 +1247,70 @@ class TrackerScreen(QWidget):
         self.appearance = appearance
         if self.module_snapshot is not None:
             self._render_snapshot(self.module_snapshot)
+
+    def _populate_bookmark_filter(self) -> None:
+        current = self.bookmark_filter_type_id
+        self.bookmark_filter_combo.blockSignals(True)
+        self.bookmark_filter_combo.clear()
+        self.bookmark_filter_combo.addItem("All Questions", None)
+        self.bookmark_filter_combo.addItem("All Bookmarked", "*")
+        for bookmark_type in self.service.list_bookmark_types():
+            self.bookmark_filter_combo.addItem(bookmark_type.name, bookmark_type.id)
+        index = self.bookmark_filter_combo.findData(current)
+        if index < 0:
+            self.bookmark_filter_type_id = None
+            index = 0
+        self.bookmark_filter_combo.setCurrentIndex(index)
+        self.bookmark_filter_combo.blockSignals(False)
+
+    def _bookmark_filter_changed(self) -> None:
+        self.bookmark_filter_type_id = self.bookmark_filter_combo.currentData()
+        self.refresh_current()
+
+    def _filtered_snapshot(self, snapshot: ModuleTrackerSnapshot) -> ModuleTrackerSnapshot:
+        filter_id = self.bookmark_filter_type_id
+        if filter_id is None:
+            return snapshot
+        visible = {
+            question.id for question in self.service.list_bookmarked_questions(
+                None if filter_id == "*" else filter_id
+            )
+        }
+        filtered_sets = []
+        for item in snapshot.question_sets:
+            old_indexes = [
+                index for index, column in enumerate(item.columns)
+                if column.question.id in visible
+            ]
+            index_map = {old: new for new, old in enumerate(old_indexes)}
+            columns = tuple(item.columns[index] for index in old_indexes)
+            topic_spans = []
+            for span in item.topic_spans:
+                mapped = [
+                    index_map[index]
+                    for index in range(span.start_column, span.end_column + 1)
+                    if index in index_map
+                ]
+                for start, end in _contiguous_runs(mapped):
+                    topic_spans.append(type(span)(span.topic, start, end))
+            headings = []
+            for span in item.hierarchy_headings:
+                mapped = [
+                    index_map[index]
+                    for index in range(span.start_column, span.end_column + 1)
+                    if index in index_map
+                ]
+                if mapped:
+                    headings.append(type(span)(
+                        span.question, span.visible_label, span.depth,
+                        min(mapped), max(mapped), span.is_leaf,
+                    ))
+            filtered_sets.append(type(item)(
+                item.question_set, columns, tuple(topic_spans), tuple(headings),
+                item.heading_row_count if columns else 0,
+                sum(bool(column.attempts) for column in columns), item.progress,
+            ))
+        return ModuleTrackerSnapshot(snapshot.module, tuple(filtered_sets))
 
     def _section_header(self, snapshot: TrackerSnapshot) -> QWidget:
         question_set = snapshot.question_set
@@ -1242,22 +1336,6 @@ class TrackerScreen(QWidget):
         title_row.addWidget(title, 1)
         title_row.addWidget(progress)
         layout.addLayout(title_row)
-        actions = QHBoxLayout()
-        edit = QPushButton("Edit Questions")
-        edit.setObjectName(f"sectionEditQuestions-{question_set.id}")
-        edit.clicked.connect(
-            lambda: QTimer.singleShot(0, self, lambda: self._edit_question_set(question_set.id))
-        )
-        marking = QPushButton("Open Marking")
-        marking.setObjectName(f"sectionOpenMarking-{question_set.id}")
-        marking.setEnabled(self.on_open_marking is not None and bool(snapshot.columns))
-        marking.clicked.connect(
-            lambda: QTimer.singleShot(0, self, lambda: self._open_section_marking(question_set.id))
-        )
-        actions.addWidget(edit)
-        actions.addWidget(marking)
-        actions.addStretch()
-        layout.addLayout(actions)
         return header
 
     def _open_section_marking(self, question_set_id: str) -> None:
@@ -1590,3 +1668,17 @@ def text_entry_has_focus() -> bool:
             return True
         widget = widget.parentWidget()
     return False
+
+
+def _contiguous_runs(indexes: list[int]) -> tuple[tuple[int, int], ...]:
+    if not indexes:
+        return ()
+    runs: list[tuple[int, int]] = []
+    start = previous = indexes[0]
+    for index in indexes[1:]:
+        if index != previous + 1:
+            runs.append((start, previous))
+            start = index
+        previous = index
+    runs.append((start, previous))
+    return tuple(runs)

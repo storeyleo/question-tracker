@@ -1,7 +1,8 @@
-"""Editor for the five persisted main-tracker appearance settings."""
+"""Editor for persisted main-tracker appearance settings."""
 
 from PySide6.QtCore import QSettings, Signal
-from PySide6.QtWidgets import QDialog, QDialogButtonBox, QFormLayout, QLabel, QSpinBox, QVBoxLayout, QWidget
+from PySide6.QtGui import QColor
+from PySide6.QtWidgets import QColorDialog, QDialog, QDialogButtonBox, QFormLayout, QLabel, QPushButton, QSpinBox, QVBoxLayout, QWidget
 
 from question_tracker.application.tracker_appearance import (
     DEFAULT_APPEARANCE,
@@ -27,6 +28,7 @@ class TrackerAppearanceDialog(QDialog):
             ("attempt_stack_offset", "Attempt stack offset"),
             ("hierarchy_heading_text_size", "Hierarchy heading text size"),
             ("hierarchy_line_thickness", "Hierarchy line thickness"),
+            ("label_text_size", "Label text size"),
         ):
             control = QSpinBox()
             control.setObjectName(name)
@@ -34,6 +36,10 @@ class TrackerAppearanceDialog(QDialog):
             control.setSuffix(" px")
             self.controls[name] = control
             form.addRow(label, control)
+        self.label_colour_button = QPushButton()
+        self.label_colour_button.setObjectName("label_text_colour")
+        self.label_colour_button.clicked.connect(self._choose_label_colour)
+        form.addRow("Label text colour", self.label_colour_button)
         self.buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Apply
             | QDialogButtonBox.StandardButton.Cancel | QDialogButtonBox.StandardButton.RestoreDefaults
@@ -56,9 +62,13 @@ class TrackerAppearanceDialog(QDialog):
     def _populate(self, appearance: TrackerAppearance) -> None:
         for name, control in self.controls.items():
             control.setValue(getattr(appearance, name))
+        self._set_label_colour(appearance.label_text_colour)
 
     def apply(self) -> None:
-        appearance = TrackerAppearance(**{name: control.value() for name, control in self.controls.items()})
+        appearance = TrackerAppearance(
+            **{name: control.value() for name, control in self.controls.items()},
+            label_text_colour=self.label_colour_button.property("colour"),
+        )
         save_tracker_appearance(appearance, self._settings)
         appearance = load_tracker_appearance(self._settings)
         self._populate(appearance)
@@ -67,3 +77,16 @@ class TrackerAppearanceDialog(QDialog):
     def _accept(self) -> None:
         self.apply()
         self.accept()
+
+    def _set_label_colour(self, colour: str) -> None:
+        self.label_colour_button.setProperty("colour", colour)
+        self.label_colour_button.setText(colour.upper())
+        foreground = "black" if QColor(colour).lightness() > 140 else "white"
+        self.label_colour_button.setStyleSheet(f"background: {colour}; color: {foreground};")
+
+    def _choose_label_colour(self) -> None:
+        colour = QColorDialog.getColor(
+            QColor(self.label_colour_button.property("colour")), self, "Label text colour"
+        )
+        if colour.isValid():
+            self._set_label_colour(colour.name())

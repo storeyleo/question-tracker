@@ -137,6 +137,74 @@ def test_marking_shortcuts_are_suppressed_during_text_entry(
     assert tracking_service.attempts_for_question(questions[0].id) == ()
 
 
+def test_arrow_navigation_focuses_on_show(
+    qtbot, qapp, tracking_service, library_service
+) -> None:
+    question_set, questions = _ready_set(tracking_service, 3)
+    screen = TrackerScreen(
+        tracking_service, library_service, QUndoStack(),
+        initial_question_set_id=question_set.id,
+    )
+    qtbot.addWidget(screen)
+    screen.show()
+    qapp.processEvents()
+    assert screen.hasFocus()
+    qtbot.keyClick(qapp.focusWidget(), Qt.Key.Key_Right)
+    assert screen.selected_question_id == questions[1].id
+
+
+def test_home_to_tracker_route_focuses_preserves_selection_and_ignores_text_editor(
+    qtbot, qapp, application_paths, tracking_service, library_service
+) -> None:
+    question_set, questions = _ready_set(tracking_service, 3)
+    window = MainWindow(application_paths, tracking_service, library_service)
+    qtbot.addWidget(window)
+    window.show()
+    window.show_tracker(question_set.id, questions[1].id)
+    qapp.processEvents()
+    screen = window.centralWidget()
+    assert isinstance(screen, TrackerScreen)
+    assert screen.selected_question_id == questions[1].id
+    assert screen.hasFocus()
+    qtbot.keyClick(qapp.focusWidget(), Qt.Key.Key_Right)
+    assert screen.selected_question_id == questions[2].id
+    qtbot.keyClick(qapp.focusWidget(), Qt.Key.Key_Left)
+    assert screen.selected_question_id == questions[1].id
+    editor = QLineEdit(screen)
+    screen.layout().addWidget(editor)
+    editor.setFocus()
+    qtbot.keyClick(editor, Qt.Key.Key_Right)
+    assert screen.selected_question_id == questions[1].id
+
+
+def test_bookmark_filter_any_specific_and_selection_fallback(
+    qtbot, tracking_service, library_service
+) -> None:
+    question_set, questions = _ready_set(tracking_service, 4)
+    types = tracking_service.list_bookmark_types()
+    tracking_service.set_question_bookmark(
+        questions[1].id, True, bookmark_type_id=types[1].id
+    )
+    tracking_service.set_question_bookmark(
+        questions[2].id, True, bookmark_type_id=types[2].id
+    )
+    screen = _screen(qtbot, tracking_service, library_service, question_set.id)
+    screen.select_question(questions[2].id)
+
+    screen.bookmark_filter_combo.setCurrentIndex(
+        screen.bookmark_filter_combo.findData("*")
+    )
+    assert list(screen.question_cells) == [questions[1].id, questions[2].id]
+    assert screen.selected_question_id == questions[2].id
+    screen.bookmark_filter_combo.setCurrentIndex(
+        screen.bookmark_filter_combo.findData(types[1].id)
+    )
+    assert list(screen.question_cells) == [questions[1].id]
+    assert screen.selected_question_id == questions[1].id
+    screen.bookmark_filter_combo.setCurrentIndex(0)
+    assert list(screen.question_cells) == [question.id for question in questions]
+
+
 def test_status_button_marks_selected_question(
     qtbot, tracking_service: TrackingService, library_service: LibraryService
 ) -> None:

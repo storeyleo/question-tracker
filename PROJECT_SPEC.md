@@ -379,6 +379,30 @@ topics.
 
 Colour/status controls remain visible while using the tracker.
 
+The tracker uses a dense, spreadsheet-style grid with compact, consistently
+aligned question columns and minimal inter-cell spacing. Attempt history peeks
+straight downward behind the newest attempt, with no horizontal drift and a
+bounded visible stack for long histories. Tracker-content zoom remains a
+persisted UI preference and scales questions, headings and the single label
+band without enlarging the toolbar.
+
+All used question labels are rendered on one horizontal band, retaining a
+separate span for each contiguous run. Label text size and colour are global
+tracker appearance preferences, update immediately, and persist through the
+existing QSettings-backed appearance mechanism.
+
+The compact tracker header retains the Edit Questions and Open Marking actions;
+duplicate copies beneath individual sheet titles are not shown. Its bookmark
+filter offers All Questions, All Bookmarked (any type), and each stored bookmark
+type. Filtering never changes tracking data, preserves a still-visible
+selection, and otherwise chooses a sensible visible leaf.
+
+When the tracker opens, its existing selected leaf (or the first available
+leaf) is immediately keyboard-navigable. Left and Right move through visible
+leaves in display order, while Up and Down retain cross-sheet navigation.
+Navigation keeps the selected cell visible and is suppressed while a text
+editing control has focus.
+
 ---
 
 ## Marking Workspace

@@ -16,6 +16,8 @@ class TrackerAppearance:
     attempt_stack_offset: int = 4
     hierarchy_heading_text_size: int = 10
     hierarchy_line_thickness: int = 1
+    label_text_size: int = 10
+    label_text_colour: str = "#202124"
 
 
 DEFAULT_APPEARANCE = TrackerAppearance()
@@ -27,6 +29,7 @@ _BOUNDS = {
     "attempt_stack_offset": (0, 64),
     "hierarchy_heading_text_size": (1, 96),
     "hierarchy_line_thickness": (1, 16),
+    "label_text_size": (6, 32),
 }
 _PREFIX = "trackerAppearance/"
 
@@ -36,8 +39,15 @@ def tracker_appearance_bounds(name: str) -> tuple[int, int]:
     return _BOUNDS[name]
 
 
-def _validated(name: str, value: object) -> int:
+def _validated(name: str, value: object) -> int | str:
     default = getattr(DEFAULT_APPEARANCE, name)
+    if name == "label_text_colour":
+        if isinstance(value, str):
+            from PySide6.QtGui import QColor
+            colour = QColor(value)
+            if colour.isValid():
+                return colour.name()
+        return default
     # QSettings may return either integer values or strings from an INI file.
     if isinstance(value, bool) or not isinstance(value, (int, str)):
         return default
