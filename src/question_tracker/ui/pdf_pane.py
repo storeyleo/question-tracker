@@ -15,6 +15,8 @@ from PySide6.QtWidgets import (
     QLayout,
     QLineEdit,
     QMessageBox,
+    QMenu,
+    QToolButton,
     QPushButton,
     QScrollArea,
     QSizePolicy,
@@ -37,6 +39,7 @@ from question_tracker.domain.library import (
 )
 from question_tracker.ui.layout_spacing import CONTROL_SPACING, compact_layout
 from question_tracker.ui.file_recovery import confirm_pdf_replacement
+from question_tracker.ui.pdf_rotation import PdfRotation
 from question_tracker.domain.tracking import SetupState
 
 
@@ -69,6 +72,8 @@ class ManagedPdfBrowser(QTreeWidget):
         self._path_items: dict[tuple[str, ...], QTreeWidgetItem] = {}
         self.setColumnCount(2)
         self.setHeaderLabels(("Managed PDFs", "Status / actions"))
+        self.setIndentation(14)
+        self.header().setStretchLastSection(False)
         self.header().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         self.header().setSectionResizeMode(
             1, QHeaderView.ResizeMode.ResizeToContents
@@ -107,6 +112,7 @@ class ManagedPdfBrowser(QTreeWidget):
             parent = ensure_folder(parts[:-1]) if len(parts) > 1 else None
             item = QTreeWidgetItem([parts[-1], "Expand all"])
             item.setData(0, self.FOLDER_PATH_ROLE, "/".join(parts))
+            item.setToolTip(0, "/".join(parts))
             item.setToolTip(1, f"Expand everything under {parts[-1]}")
             self._folder_items[parts] = item
             self._path_items[parts] = item
@@ -247,6 +253,25 @@ def _item_relative_path(
     return PurePosixPath(value).parts
 
 
+class _DocumentView(QPdfView):
+    """Keep the reading position when Qt rescales fitted pages during a resize."""
+
+    def resizeEvent(self, event):
+        bar = self.verticalScrollBar()
+        height = bar.maximum() + bar.pageStep()
+        position = bar.value()
+        page = self.pageNavigator().currentPage()
+        super().resizeEvent(event)
+        if self.zoomMode() == QPdfView.ZoomMode.Custom or not height or not position:
+            return
+        # A fixed pixel offset points at a different page once the page width changes.
+        new_height = bar.maximum() + bar.pageStep()
+        if height != new_height:
+            bar.setValue(round(position * new_height / height))
+            if page != self.pageNavigator().currentPage() and 0 <= page < self.document().pageCount():
+                self.pageNavigator().jump(page, QPointF())
+
+
 class PdfPane(QWidget):
     """One independent managed-file browser and QPdfView document session."""
 
@@ -280,25 +305,20 @@ class PdfPane(QWidget):
         self._updating_page = False
         self._releasing_document = False
         self._zoom_factor = self.DEFAULT_ZOOM_FACTOR
+        self._comparison = False
+        self._manual_zoom = False
 
         self.document = QPdfDocument(self)
         self.search_model = QPdfSearchModel(self)
         self.search_model.setDocument(self.document)
-        self.pdf_view = QPdfView()
+        self.pdf_view = _DocumentView()
         self.pdf_view.setObjectName(f"{pane_name}PdfView")
         self.pdf_view.setDocument(self.document)
         self.pdf_view.setSearchModel(self.search_model)
         self.pdf_view.setPageMode(QPdfView.PageMode.MultiPage)
         self.pdf_view.setMinimumWidth(0)
 
-        title = QLabel(pane_name.title())
-        title.setStyleSheet("font-weight: bold;")
-        self.mode_label = QLabel("Files mode")
-        self.mode_label.setObjectName(f"{pane_name}PaneMode")
-        pane_header = QHBoxLayout()
-        pane_header.addWidget(title)
-        pane_header.addStretch()
-        pane_header.addWidget(self.mode_label)
+        self.rotation = PdfRotation(self)
 
         self.browser = ManagedPdfBrowser(library_service)
         self.browser.setAlternatingRowColors(True)
@@ -319,119 +339,140 @@ class PdfPane(QWidget):
         browser_layout.addWidget(self.browser)
         browser_layout.addWidget(self.open_button)
 
-        self.back_button = QPushButton("< Files")
-        self.back_button.setObjectName(f"{pane_name}BackToFilesButton")
-        self.back_button.clicked.connect(self.show_files)
-        self.file_title_label = QLabel("")
-        self.file_title_label.setObjectName(f"{pane_name}PdfTitle")
-        self.file_title_label.setTextInteractionFlags(
-            Qt.TextInteractionFlag.TextSelectableByMouse
-        )
-        self.replace_button = QPushButton("Replace…")
-        self.replace_button.setObjectName(f"{pane_name}ReplacePdfButton")
-        self.replace_button.clicked.connect(self._replace_current_file)
-        file_row = QHBoxLayout()
-        file_row.addWidget(self.back_button)
-        file_row.addWidget(self.file_title_label, 1)
-        file_row.addWidget(self.replace_button)
+        self.toolbar_content = QWidget()
+        self.toolbar_content.setObjectName(f"{pane_name}PdfToolbar")
+        self.toolbar_content.setStyleSheet("""
+            QToolButton {
+                border: 1px solid transparent; border-radius: 4px;
+                background: transparent; padding: 3px 2px;
+            }
+            QToolButton::menu-indicator { image: none; width: 0; }
+            QToolButton:hover, QToolButton:checked { background: palette(highlight); }
+            QToolButton:focus { border-color: palette(placeholder-text); }
+            QSpinBox { padding: 2px 3px; }
+        """)
 
-        self.previous_page_button = QPushButton("Previous")
-        self.previous_page_button.setObjectName(f"{pane_name}PreviousPageButton")
-        self.previous_page_button.clicked.connect(self.previous_page)
-        self.next_page_button = QPushButton("Next")
-        self.next_page_button.setObjectName(f"{pane_name}NextPageButton")
-        self.next_page_button.clicked.connect(self.next_page)
+        def tool(name, text, description, callback=None):
+            button = QToolButton()
+            button.setObjectName(f"{pane_name}{name}Button")
+            button.setText(text)
+            button.setToolTip(description)
+            button.setAccessibleName(description)
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+            if callback:
+                button.clicked.connect(callback)
+            return button
+
+        self.back_button = tool("BackToFiles", "Files", "Back to files", self.show_files)
+        self.back_button.setArrowType(Qt.ArrowType.LeftArrow)
+        self.back_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self._file_name = ""
+        self.file_title_label = QLabel()
+        self.file_title_label.setObjectName(f"{pane_name}PdfTitle")
+        self.file_title_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.file_title_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.file_title_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.file_title_label.setMinimumWidth(56)
+        self.replace_button = tool("ReplacePdf", "Replace…", "Replace PDF", self._replace_current_file)
+
+        self.previous_page_button = tool("PreviousPage", "", "Previous page", self.previous_page)
+        self.previous_page_button.setArrowType(Qt.ArrowType.LeftArrow)
+        self.next_page_button = tool("NextPage", "", "Next page", self.next_page)
+        self.next_page_button.setArrowType(Qt.ArrowType.RightArrow)
         self.page_spin = QSpinBox()
         self.page_spin.setObjectName(f"{pane_name}PageSpin")
+        self.page_spin.setAccessibleName("Page number")
+        self.page_spin.setToolTip("Jump to page")
+        self.page_spin.setButtonSymbols(QSpinBox.ButtonSymbols.NoButtons)
+        self.page_spin.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.page_spin.setKeyboardTracking(False)
         self.page_spin.setRange(1, 1)
+        self.page_spin.setMinimumWidth(34)
         self.page_spin.valueChanged.connect(self.jump_to_page)
         self.page_count_label = QLabel("/ 0")
-        self.zoom_out_button = QPushButton("−")
-        self.zoom_out_button.setObjectName(f"{pane_name}PdfZoomOutButton")
-        self.zoom_out_button.clicked.connect(self.zoom_out)
-        self.zoom_in_button = QPushButton("+")
-        self.zoom_in_button.setObjectName(f"{pane_name}PdfZoomInButton")
-        self.zoom_in_button.clicked.connect(self.zoom_in)
-        self.reset_zoom_button = QPushButton("100%")
-        self.reset_zoom_button.setObjectName(f"{pane_name}PdfResetZoomButton")
-        self.reset_zoom_button.clicked.connect(self.reset_zoom)
-        self.fit_page_button = QPushButton("Fit page")
-        self.fit_page_button.setObjectName(f"{pane_name}FitPageButton")
-        self.fit_page_button.clicked.connect(self.fit_page)
-        self.fit_width_button = QPushButton("Fit width")
-        self.fit_width_button.setObjectName(f"{pane_name}FitWidthButton")
-        self.fit_width_button.clicked.connect(self.fit_width)
-        navigation_row = QHBoxLayout()
-        for widget in (
-            self.previous_page_button,
-            self.next_page_button,
-            self.page_spin,
-            self.page_count_label,
-            self.zoom_out_button,
-            self.zoom_in_button,
-            self.reset_zoom_button,
-            self.fit_page_button,
-            self.fit_width_button,
-        ):
-            navigation_row.addWidget(widget)
-        navigation_row.addStretch()
+        self.zoom_out_button = tool("PdfZoomOut", "−", "Zoom out", self.zoom_out)
+        self.zoom_in_button = tool("PdfZoomIn", "+", "Zoom in", self.zoom_in)
+        self.reset_zoom_button = tool("PdfResetZoom", "100%", "Reset to 100%", self.reset_zoom)
+        self.fit_page_button = tool("FitPage", "Fit page", "Fit page", self.fit_page)
+        self.fit_width_button = tool("FitWidth", "Fit width", "Fit width", self.fit_width)
+        self.find_button = tool("PdfFind", "Find", "Find in PDF (Ctrl+F)")
+        self.find_button.setCheckable(True)
+        self.find_button.toggled.connect(self._toggle_find)
 
+        self.more_button = tool("PdfMore", "…", "More PDF tools")
+        for button in (self.zoom_out_button, self.zoom_in_button, self.more_button):
+            button.setFixedWidth(26)
+        self.reset_zoom_button.setFixedWidth(max(
+            self.reset_zoom_button.fontMetrics().horizontalAdvance(text) for text in ("Width", "100%", "400%")
+        ) + 10)
+        self.more_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        menu = QMenu(self.more_button)
+        self.more_button.setMenu(menu)
+        self.fit_page_action = menu.addAction("Fit page", self.fit_page)
+        self.fit_width_action = menu.addAction("Fit width", self.fit_width)
+        self.rotate_action = menu.addAction("Rotate clockwise", self.rotation.rotate_clockwise)
+
+        self.navigation_row = QHBoxLayout()
+        compact_layout(self.navigation_row)
+        self.navigation_row.setSpacing(2)
+        self.file_row = QHBoxLayout()
+        self.page_row = QHBoxLayout()
+        for row in (self.file_row, self.page_row):
+            row.setSpacing(2)
+        self.navigation_row.addLayout(self.file_row, 1)
+        self.navigation_row.addLayout(self.page_row)
+        self.file_row.addWidget(self.back_button)
+        self.file_row.addWidget(self.file_title_label, 1)
+        self.file_row.addWidget(self.replace_button)
+        for widget in (
+            self.previous_page_button, self.page_spin, self.page_count_label,
+            self.next_page_button, self.zoom_out_button, self.reset_zoom_button,
+            self.zoom_in_button, self.fit_page_button, self.fit_width_button,
+            self.find_button, self.more_button,
+        ):
+            self.page_row.addWidget(widget)
+
+        self.search_panel = QWidget()
+        self.search_panel.hide()
         self.search_edit = QLineEdit()
         self.search_edit.setObjectName(f"{pane_name}PdfSearchEdit")
-        self.search_edit.setPlaceholderText("Search PDF")
+        self.search_edit.setPlaceholderText("Find in PDF")
+        self.search_edit.setMinimumWidth(84)
         self.search_edit.textChanged.connect(self._search_text_changed)
-        self.previous_result_button = QPushButton("Previous result")
-        self.previous_result_button.setObjectName(f"{pane_name}PreviousSearchButton")
-        self.previous_result_button.clicked.connect(self.previous_search_result)
-        self.next_result_button = QPushButton("Next result")
-        self.next_result_button.setObjectName(f"{pane_name}NextSearchButton")
-        self.next_result_button.clicked.connect(self.next_search_result)
-        self.clear_search_button = QPushButton("Clear")
-        self.clear_search_button.setObjectName(f"{pane_name}ClearSearchButton")
-        self.clear_search_button.clicked.connect(self.search_edit.clear)
+        self.search_edit.returnPressed.connect(self.next_search_result)
+        self.previous_result_button = tool("PreviousSearch", "", "Previous match", self.previous_search_result)
+        self.previous_result_button.setArrowType(Qt.ArrowType.UpArrow)
+        self.next_result_button = tool("NextSearch", "", "Next match", self.next_search_result)
+        self.next_result_button.setArrowType(Qt.ArrowType.DownArrow)
+        self.clear_search_button = tool("ClearSearch", "Clear", "Clear search", self.search_edit.clear)
+        self.close_find_button = tool("CloseSearch", "×", "Close find (Esc)", self.find_button.click)
         self.search_result_label = QLabel("0 results")
-        search_row = QHBoxLayout()
+        search_row = QHBoxLayout(self.search_panel)
+        compact_layout(search_row)
         search_row.addWidget(self.search_edit, 1)
+        search_row.addWidget(self.search_result_label)
         search_row.addWidget(self.previous_result_button)
         search_row.addWidget(self.next_result_button)
         search_row.addWidget(self.clear_search_button)
-        search_row.addWidget(self.search_result_label)
+        search_row.addWidget(self.close_find_button)
 
-        self.toolbar_content = QWidget()
         toolbar_layout = QVBoxLayout(self.toolbar_content)
-        toolbar_layout.setContentsMargins(0, 0, 0, 0)
-        toolbar_layout.addLayout(file_row)
-        toolbar_layout.addLayout(navigation_row)
-        toolbar_layout.addLayout(search_row)
-        for row in (file_row, navigation_row, search_row, toolbar_layout):
-            compact_layout(row)
-        self.toolbar_content.setSizePolicy(
-            QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed
-        )
-        self.toolbar_content.setMinimumWidth(
-            self.toolbar_content.sizeHint().width()
-        )
+        compact_layout(toolbar_layout)
+        toolbar_layout.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
+        toolbar_layout.addLayout(self.navigation_row)
+        toolbar_layout.addWidget(self.search_panel)
+        self.toolbar_content.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.toolbar_scroll = QScrollArea()
         self.toolbar_scroll.setObjectName(f"{pane_name}PdfToolbarScroll")
         self.toolbar_scroll.setFrameShape(QFrame.Shape.NoFrame)
         self.toolbar_scroll.setWidgetResizable(True)
-        self.toolbar_scroll.setHorizontalScrollBarPolicy(
-            Qt.ScrollBarPolicy.ScrollBarAsNeeded
-        )
-        self.toolbar_scroll.setVerticalScrollBarPolicy(
-            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
-        )
+        self.toolbar_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.toolbar_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.toolbar_scroll.setMinimumWidth(0)
-        self.toolbar_scroll.setSizePolicy(
-            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed
-        )
+        self.toolbar_scroll.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self.toolbar_scroll.setWidget(self.toolbar_content)
-        toolbar_height = (
-            self.toolbar_content.sizeHint().height()
-            + self.toolbar_scroll.horizontalScrollBar().sizeHint().height()
-            + self.toolbar_scroll.frameWidth() * 2
-        )
-        self.toolbar_scroll.setFixedHeight(toolbar_height)
+        self.toolbar_scroll.horizontalScrollBar().rangeChanged.connect(self._size_toolbar)
+        self._size_toolbar()
 
         self.document_state_label = QLabel("Loading PDF…")
         self.document_state_label.setObjectName(f"{pane_name}PdfStateLabel")
@@ -458,9 +499,8 @@ class PdfPane(QWidget):
         layout = QVBoxLayout(self)
         layout.setSizeConstraint(QLayout.SizeConstraint.SetNoConstraint)
         compact_layout(layout, margin=CONTROL_SPACING)
-        for inner in (pane_header, browser_layout, pdf_layout):
+        for inner in (browser_layout, pdf_layout):
             compact_layout(inner)
-        layout.addLayout(pane_header)
         layout.addWidget(self.mode_stack, 1)
 
         self._document_controls = (
@@ -472,6 +512,8 @@ class PdfPane(QWidget):
             self.reset_zoom_button,
             self.fit_page_button,
             self.fit_width_button,
+            self.find_button,
+            self.more_button,
             self.search_edit,
             self.previous_result_button,
             self.next_result_button,
@@ -497,13 +539,74 @@ class PdfPane(QWidget):
     def zoom_factor(self) -> float:
         return self._zoom_factor
 
+    def _size_toolbar(self) -> None:
+        bar = self.toolbar_scroll.horizontalScrollBar()
+        height = self.toolbar_content.sizeHint().height()
+        if bar.maximum() > 0:
+            height += bar.sizeHint().height()
+        self.toolbar_scroll.setFixedHeight(height)
+
+    def show_find(self) -> None:
+        if self.mode == "pdf" and self.find_button.isEnabled():
+            if self.find_button.isChecked():
+                self._toggle_find(True)
+            else:
+                self.find_button.setChecked(True)
+
+    def _toggle_find(self, visible: bool) -> None:
+        self.search_panel.setVisible(visible)
+        self._size_toolbar()
+        if visible:
+            self.search_edit.setFocus()
+            self.search_edit.selectAll()
+            self.toolbar_scroll.horizontalScrollBar().setValue(0)
+        else:
+            self.search_edit.clear()
+            self.pdf_view.setFocus()
+
     def set_active(self, active: bool) -> None:
+        if getattr(self, "_active", None) == active:
+            return
+        self._active = active
         border = "palette(highlight)" if active else "transparent"
         self.setStyleSheet(
             f"#{self.objectName()} {{ border: 1px solid {border}; }}"
         )
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        if watched is self.file_title_label and event.type() == QEvent.Type.Resize:
+            self._update_file_title()
+        elif watched is self.toolbar_scroll and event.type() == QEvent.Type.Resize:
+            width = self.toolbar_scroll.width()
+            # Measure text before deciding how much of the toolbar can stay inline.
+            wide_text = self.find_button.sizeHint().width() > 55
+            compact = width < (840 if wide_text else 600)
+            stacked = width < (570 if wide_text else 430)
+            self.back_button.setToolButtonStyle(
+                Qt.ToolButtonStyle.ToolButtonIconOnly if wide_text and width < 355
+                else Qt.ToolButtonStyle.ToolButtonTextBesideIcon
+            )
+            if stacked != (self.navigation_row.direction() == QHBoxLayout.Direction.TopToBottom):
+                self.navigation_row.setDirection(
+                    QHBoxLayout.Direction.TopToBottom if stacked else QHBoxLayout.Direction.LeftToRight
+                )
+                # Keep the filename and search together above the page and zoom controls.
+                source, target = (self.page_row, self.file_row) if stacked else (self.file_row, self.page_row)
+                for button in (self.find_button, self.more_button):
+                    source.removeWidget(button)
+                    target.addWidget(button)
+                self.file_title_label.setMinimumWidth(100 if stacked else 56)
+                self._size_toolbar()
+            self.fit_page_button.setVisible(not compact)
+            self.fit_width_button.setVisible(not compact)
+            self.fit_page_action.setVisible(compact)
+            self.fit_width_action.setVisible(compact)
+        elif watched is self.toolbar_content and event.type() == QEvent.Type.LayoutRequest:
+            self._size_toolbar()
+        elif (watched is self.search_edit and event.type() == QEvent.Type.KeyPress
+              and event.key() == Qt.Key.Key_Escape):
+            self.find_button.setChecked(False)
+            return True
         if event.type() in (
             QEvent.Type.FocusIn,
             QEvent.Type.MouseButtonPress,
@@ -511,6 +614,11 @@ class PdfPane(QWidget):
         ):
             self.interaction_occurred.emit()
         return super().eventFilter(watched, event)
+
+    def _update_file_title(self) -> None:
+        self.file_title_label.setText(self.file_title_label.fontMetrics().elidedText(
+            self._file_name, Qt.TextElideMode.ElideMiddle, self.file_title_label.width()
+        ))
 
     def refresh_browser(
         self,
@@ -537,10 +645,10 @@ class PdfPane(QWidget):
         managed_file = self.library_service.get_file(file_id)
         self._release_document()
         self.current_file_id = managed_file.id
-        self.file_title_label.setText(managed_file.relative_path.name)
+        self._file_name = managed_file.relative_path.name
+        self._update_file_title()
         self.file_title_label.setToolTip(managed_file.relative_path.as_posix())
         self.mode = "pdf"
-        self.mode_label.setText("PDF mode")
         self.mode_stack.setCurrentIndex(1)
         self.mode_changed.emit(self.mode)
         self._reset_document_state()
@@ -571,7 +679,6 @@ class PdfPane(QWidget):
         self._release_document()
         self.current_file_id = None
         self.mode = "files"
-        self.mode_label.setText("Files mode")
         self.mode_stack.setCurrentIndex(0)
         self.mode_changed.emit(self.mode)
 
@@ -593,20 +700,54 @@ class PdfPane(QWidget):
         page_index = max(0, min(page_number - 1, page_count - 1))
         self.pdf_view.pageNavigator().jump(page_index, QPointF(0, 0))
 
+    def set_comparison_mode(self, enabled: bool) -> None:
+        """Fit paired documents without overriding a deliberate zoom choice."""
+        self._comparison = enabled
+        if not self._manual_zoom and self.mode == "pdf":
+            self._default_zoom()
+
+    def _default_zoom(self) -> None:
+        self._manual_zoom = False
+        self._zoom_factor = self.DEFAULT_ZOOM_FACTOR
+        self.pdf_view.setZoomFactor(self._zoom_factor)
+        mode = QPdfView.ZoomMode.FitToWidth if self._comparison else QPdfView.ZoomMode.Custom
+        self.pdf_view.setZoomMode(mode)
+        self.reset_zoom_button.setText("Width" if self._comparison else "100%")
+
+    def _display_zoom(self) -> float:
+        # Qt keeps the previous custom factor when fitting. Step from the
+        # size actually being shown so minus never enlarges a fitted page.
+        view = self.pdf_view
+        if view.zoomMode() == QPdfView.ZoomMode.Custom:
+            return self._zoom_factor
+        page = self.document.pagePointSize(self.current_page)
+        if page.isEmpty():
+            return self._zoom_factor
+        viewport = view.viewport().rect().marginsRemoved(view.documentMargins())
+        width = viewport.width() * 72 / (view.logicalDpiX() * page.width())
+        if view.zoomMode() == QPdfView.ZoomMode.FitToWidth:
+            return width
+        height = viewport.height() * 72 / (view.logicalDpiY() * page.height())
+        return min(width, height)
+
     def zoom_in(self) -> None:
-        self._set_custom_zoom(self._zoom_factor * self.ZOOM_STEP)
+        self._set_custom_zoom(self._display_zoom() * self.ZOOM_STEP)
 
     def zoom_out(self) -> None:
-        self._set_custom_zoom(self._zoom_factor / self.ZOOM_STEP)
+        self._set_custom_zoom(self._display_zoom() / self.ZOOM_STEP)
 
     def reset_zoom(self) -> None:
         self._set_custom_zoom(self.DEFAULT_ZOOM_FACTOR)
 
     def fit_page(self) -> None:
+        self._manual_zoom = True
         self.pdf_view.setZoomMode(QPdfView.ZoomMode.FitInView)
+        self.reset_zoom_button.setText("Page")
 
     def fit_width(self) -> None:
+        self._manual_zoom = True
         self.pdf_view.setZoomMode(QPdfView.ZoomMode.FitToWidth)
+        self.reset_zoom_button.setText("Width")
 
     def next_search_result(self) -> None:
         self._move_search_result(1)
@@ -632,12 +773,11 @@ class PdfPane(QWidget):
         self.open_button.setEnabled(self.browser.selected_file_id() is not None)
 
     def _reset_document_state(self) -> None:
+        self.find_button.setChecked(False)
+        self.toolbar_scroll.horizontalScrollBar().setValue(0)
         self.search_edit.clear()
         self.pdf_view.setCurrentSearchResultIndex(-1)
-        self._zoom_factor = self.DEFAULT_ZOOM_FACTOR
-        self.pdf_view.setZoomMode(QPdfView.ZoomMode.Custom)
-        self.pdf_view.setZoomFactor(self._zoom_factor)
-        self.reset_zoom_button.setText("100%")
+        self._default_zoom()
         self._updating_page = True
         try:
             self.page_spin.setRange(1, 1)
@@ -656,6 +796,7 @@ class PdfPane(QWidget):
             self.pdf_view.setCurrentSearchResultIndex(-1)
             self.pdf_view.pageNavigator().clear()
             self.document.close()
+            self.rotation.reset()
         finally:
             self._releasing_document = False
 
@@ -706,6 +847,7 @@ class PdfPane(QWidget):
         )
 
     def _set_custom_zoom(self, factor: float) -> None:
+        self._manual_zoom = True
         self._zoom_factor = max(
             self.MIN_ZOOM_FACTOR, min(factor, self.MAX_ZOOM_FACTOR)
         )

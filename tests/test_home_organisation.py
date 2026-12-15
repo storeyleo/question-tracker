@@ -1,6 +1,6 @@
 from PySide6.QtCore import QPointF, Qt
 from PySide6.QtGui import QDropEvent
-from PySide6.QtWidgets import QInputDialog, QLabel, QMessageBox, QPushButton, QSplitter, QWidget
+from PySide6.QtWidgets import QInputDialog, QToolButton, QMessageBox, QPushButton, QWidget
 
 from question_tracker.application.module_group_service import ModuleGroupService
 from question_tracker.domain.library import LibraryModule
@@ -40,7 +40,7 @@ def test_home_years_groups_and_real_drop_path(qtbot, monkeypatch, tracking_servi
     qtbot.addWidget(home)
     home.resize(1200, 900)
     home.show()
-    assert {label.text() for label in home.findChildren(QLabel, "moduleYearHeading")} == {"Year 1", "Year 2"}
+    assert {label.text() for label in home.findChildren(QToolButton, "moduleYearHeading")} == {"Year 1", "Year 2"}
     module = LibraryModule("Year 2", "Analysis")
     for target_id in (group.id, second.id, None, group.id):
         area = home.module_sections[("Year 2", target_id)]
@@ -64,7 +64,7 @@ def test_home_years_groups_and_real_drop_path(qtbot, monkeypatch, tracking_servi
     assert home.module_sections[("Year 2", None)].isAncestorOf(home.module_cards[("Year 2", "Analysis")])
 
 
-def test_home_group_dialogs_and_splitter_restore(qtbot, monkeypatch, tracking_service, library_service, application_paths):
+def test_home_group_dialogs_and_disclosure_restore(qtbot, monkeypatch, tracking_service, library_service, application_paths):
     library_service.create_year("Year 2")
     for name in ("A", "B", "C", "D"):
         library_service.create_module("Year 2", name)
@@ -81,23 +81,26 @@ def test_home_group_dialogs_and_splitter_restore(qtbot, monkeypatch, tracking_se
     monkeypatch.setattr(QInputDialog, "getText", lambda *args, **kwargs: ("Pure Maths", True))
     home._rename_module_group(group)
     assert home.module_groups.snapshot()[0][0].name == "Pure Maths"
-    qtbot.waitUntil(lambda: any(label.text() == "Pure Maths" for label in home.findChildren(QLabel)))
-    splitter = home.findChild(QSplitter, "homePanelsSplitter")
-    splitter.setSizes((400, 300))
-    splitter.splitterMoved.emit(splitter.sizes()[0], 1)
-    saved = home.preferences.settings.value("ui/v1/splitters/home/panels")
+    qtbot.waitUntil(lambda: any(label.text() == "Pure Maths" for label in home.findChildren(QToolButton)))
+    heading = home.findChild(QToolButton, "moduleYearHeading")
+    heading.click()
+    assert not home.module_cards[("Year 2", "A")].isVisible()
     other = HomeScreen(tracking_service, application_paths, library_service=library_service, preferences=home.preferences)
     qtbot.addWidget(other)
     other.resize(900, 900)
     other.show()
-    restored = other.findChild(QSplitter, "homePanelsSplitter")
-    assert not restored.childrenCollapsible()
-    assert all(size > 0 for size in restored.sizes())
-    assert home.preferences.settings.value("ui/v1/splitters/home/panels") == saved
+    toggle = other.findChild(QToolButton, "moduleYearHeading")
+    assert not toggle.isChecked()
+    toggle.click()
     assert other.module_scroll.horizontalScrollBarPolicy() == Qt.ScrollBarPolicy.ScrollBarAlwaysOff
-    wrappers = [card.parentWidget() for card in other.module_cards.values()]
-    qtbot.waitUntil(lambda: len({wrapper.y() for wrapper in wrappers}) > 1)
-    assert all(wrapper.width() >= 270 for wrapper in wrappers)
+    rows = list(other.module_cards.values())
+    qtbot.waitUntil(lambda: len({row.y() for row in rows}) == 4)
+    assert all(row.width() >= 270 for row in rows)
+    ungrouped = next(b for b in other.findChildren(QToolButton) if b.text() == "Ungrouped")
+    ungrouped.click()
+    assert not rows[0].isVisible()
+    other.refresh()
+    assert not other.module_cards[("Year 2", "A")].isVisible()
 
 
 def test_empty_year_remains_visible_under_other(qtbot, tracking_service, library_service, application_paths):
@@ -109,4 +112,4 @@ def test_empty_year_remains_visible_under_other(qtbot, tracking_service, library
     home.snapshot = HomeSnapshot((), (summary,), ())
     home._populate_module_cards()
     assert ("", "Unclassified") in home.module_cards
-    assert "Other" in {label.text() for label in home.findChildren(QLabel, "moduleYearHeading")}
+    assert "Other" in {label.text() for label in home.findChildren(QToolButton, "moduleYearHeading")}

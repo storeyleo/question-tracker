@@ -5,7 +5,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QPushButton
 
 from question_tracker.app import MainWindow
-from question_tracker.application.review_service import ReviewFilter, ReviewService
+from question_tracker.application.review_service import ReviewFilter, ReviewOrder, ReviewService
 from question_tracker.domain.library import DocumentType, FileRole, LibraryModule
 from question_tracker.domain.tracking import AttemptStatus, QuestionSetKind, SetupState, latest_attempt
 from question_tracker.ui.marking import MarkingWorkspace
@@ -143,7 +143,7 @@ def test_review_navigation_selects_leaf_and_return_refreshes_queue(
     window = MainWindow(application_paths, tracking_service, library_service)
     qtbot.addWidget(window)
     window.show()
-    window.centralWidget().review_button.click()
+    window.bar.buttons["Review"].click()
     review = window.centralWidget()
     assert isinstance(review, ReviewScreen)
     review.filter_combo.setCurrentIndex(review.filter_combo.findData(ReviewFilter.INCORRECT))
@@ -175,3 +175,132 @@ def test_review_navigation_selects_leaf_and_return_refreshes_queue(
         updated.review_list.topLevelItem(index).data(0, Qt.ItemDataRole.UserRole).question.id
         for index in range(updated.review_list.topLevelItemCount())
     }
+
+
+def test_review_scope_and_order_use_latest_results(tracking_service, review_data):
+    primary, leaves, paper, _ = review_data
+    summary, = ReviewService(tracking_service.database).snapshot()
+    assert summary.review_items(ReviewFilter.ALL) == summary.items
+    assert [i.question for i in summary.review_items(ReviewFilter.UNATTEMPTED)] == [summary.items[4].question]
+    correct = summary.review_items(ReviewFilter.CORRECT, question_set_id=paper.id)
+    assert len(correct) == 1 and correct[0].question_set.id == paper.id
+    by_status = summary.review_items(ReviewFilter.ALL, question_set_id=primary.id, order=ReviewOrder.STATUS)
+    assert [item.question.id for item in by_status] == [leaves[i].id for i in (2, 1, 0, 3, 4)]
+    recent = summary.review_items(ReviewFilter.ALL, order=ReviewOrder.RECENT.value)
+    assert recent[-1].latest is None
+    dates = [i.latest.timestamp for i in recent if i.latest]
+    assert dates == sorted(dates, reverse=True)
+    assert summary.review_items() == summary.items[:3]
+
+
+@pytest.fixture
+def review_window(qtbot, tracking_service, library_service, application_paths):
+    window = MainWindow(application_paths, tracking_service, library_service)
+    qtbot.addWidget(window)
+    window.show()
+    window.show_review()
+    return window
+
+
+def test_review_status_buttons_and_sheet_breakdown(review_data, review_window, qtbot):
+    primary, leaves, paper, _ = review_data
+    screen = review_window.centralWidget()
+    assert screen.distribution.counts.total == 6
+    assert "1 excluded" in screen.progress_label.text()
+    assert not screen.breakdown.isVisible()
+    assert "Latest note" in screen.notes.toPlainText()
+    assert "Question note" in screen.notes.toPlainText()
+    screen.breakdown_button.click()
+    assert screen.breakdown.isVisible()
+    assert screen.breakdown.topLevelItemCount() == 2
+    screen.breakdown.setCurrentItem(screen.breakdown.topLevelItem(1))
+    assert screen.set_combo.currentData() == paper.id
+    assert screen.empty_label.isVisible()
+    assert not screen.tracker_button.isEnabled() and not screen.marking_button.isEnabled()
+    assert not screen.notes.toPlainText()
+    screen.status_buttons[ReviewFilter.CORRECT].click()
+    assert screen.review_list.topLevelItemCount() == 1
+    assert screen.review_list.isVisible()
+    screen.set_combo.setCurrentIndex(0)
+    assert screen.review_list.topLevelItemCount() == 2
+    assert screen.breakdown.currentItem() is None
+    screen.status_buttons[ReviewFilter.CORRECT].click()
+    assert screen.filter_combo.currentData() == ReviewFilter.ALL
+    assert screen.review_list.topLevelItemCount() == 6
+    screen.status_buttons[ReviewFilter.UNATTEMPTED].click()
+    assert screen.destination_args()[2].question_id == leaves[-1].id
+    review_window.resize(700, 550)
+    qtbot.waitUntil(lambda: screen.legend_columns == 3)
+    assert screen.review_list.width() <= screen.width()
+    assert screen.breakdown.columnWidth(0) >= 100
+    # Allow six complete legend labels even with the wide Qt fallback font.
+    button_width = max(button.sizeHint().width() for button in screen.status_buttons.values())
+    review_window.resize(max(1100, 6 * button_width + 80), 730)
+    qtbot.waitUntil(lambda: screen.legend_columns == 6)
+
+
+def test_review_refresh_handles_bookmark_changes(review_data, review_window, tracking_service):
+    _, leaves, _, _ = review_data
+    screen = review_window.centralWidget()
+    marker = tracking_service.create_bookmark_type("Read again")
+    tracking_service.set_question_bookmark(leaves[1].id, True, bookmark_type_id=marker.id)
+    screen.refresh_button.click()
+    screen.filter_combo.setCurrentIndex(screen.filter_combo.findData(f"bookmark:{marker.id}"))
+    assert screen.review_list.topLevelItemCount() == 1
+    assert "Read again" in screen.review_list.currentItem().text(3)
+    tracking_service.rename_bookmark_type(marker.id, "Revise")
+    screen.refresh_button.click()
+    assert screen.filter_combo.currentText() == "Bookmark: Revise"
+    tracking_service.delete_bookmark_type(marker.id)
+    screen.refresh_button.click()
+    assert screen.filter_combo.currentData() == ReviewFilter.BOOKMARKED
+    assert screen.review_list.topLevelItemCount() == 5
+    assert screen.destination_args()[2].question_id == leaves[1].id
+
+
+def test_review_restores_scope_sort_and_selection(review_data, review_window, qtbot):
+    primary, leaves, _, _ = review_data
+    screen = review_window.centralWidget()
+    screen.breakdown_button.click()
+    screen.set_combo.setCurrentIndex(screen.set_combo.findData(primary.id))
+    screen.order_combo.setCurrentIndex(screen.order_combo.findData(ReviewOrder.STATUS))
+    screen.review_list.setCurrentItem(screen.review_list.topLevelItem(1))
+    before = screen.destination_args()
+    assert before[2].question_id == leaves[1].id
+    screen.refresh()
+    assert screen.destination_args() == before
+    qtbot.keyClick(screen.review_list, Qt.Key.Key_Return)
+    assert isinstance(review_window.centralWidget(), TrackerScreen)
+    review_window.navigate(-1)
+    assert review_window.centralWidget().destination_args() == before
+    review_window.navigate(1)
+    review_window.centralWidget().findChild(QPushButton, "backToHomeButton").click()
+    assert review_window.centralWidget().destination_args() == before
+
+
+def test_empty_review_and_setup_only_module(review_window, tracking_service):
+    screen = review_window.centralWidget()
+    assert screen.empty_label.isVisible()
+    assert "Import" in screen.empty_label.text()
+    assert not screen.filter_combo.isEnabled()
+    tracking_service.create_question_set(QuestionSetKind.PROBLEM_SHEET, "Pending", setup_state=SetupState.NEEDS_SETUP)
+    screen.refresh()
+    assert "Needs setup" in screen.empty_label.text()
+    assert screen.distribution.counts.total == 0
+    assert not screen.breakdown_button.isEnabled()
+
+
+def test_narrow_review_keeps_attempt_times_and_filter_state(review_data, review_window, qtbot):
+    screen = review_window.centralWidget()
+    screen.review_list.setCurrentItem(screen.review_list.topLevelItem(1))
+    before = screen.destination_args()
+    review_window.resize(540, 540)
+    qtbot.waitUntil(screen.selected_date.isVisible)
+    assert screen.review_list.isColumnHidden(4)
+    assert screen.selected_date.text() == screen.review_list.currentItem().text(4)
+    qtbot.waitUntil(lambda: screen.review_list.horizontalScrollBar().maximum() == 0)
+    assert screen.filter_combo.geometry().bottom() < screen.order_combo.y()
+    review_window.resize(1050, 600)
+    qtbot.waitUntil(lambda: not screen.review_list.isColumnHidden(4))
+    assert screen.selected_date.isHidden()
+    assert screen.destination_args() == before

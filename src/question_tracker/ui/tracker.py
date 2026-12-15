@@ -4,7 +4,7 @@ from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from PySide6.QtCore import QRect, QTimer, Qt, Signal
+from PySide6.QtCore import QEvent, QRect, QTimer, Qt, Signal
 from PySide6.QtGui import QAction, QColor, QDrag, QKeySequence, QPainter, QPalette, QPen, QShortcut, QUndoStack
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -25,7 +25,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSizePolicy,
-    QSplitter,
+    QGraphicsDropShadowEffect,
     QTableWidget,
     QTableWidgetItem,
     QTextEdit,
@@ -35,6 +35,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from question_tracker.ui.shell import NameButton, NameLabel
+from question_tracker.ui.dialogs import dialog_layout, divider, heading, hint, primary, swatch
 from question_tracker.application.library_service import LibraryService
 from question_tracker.application.tracker_appearance import (
     DEFAULT_APPEARANCE,
@@ -47,6 +49,7 @@ from question_tracker.application.tracker_view import (
     TrackerSnapshot,
     adjacent_leaf_id,
     build_module_tracker_snapshot,
+    wrapped_question_rows,
 )
 from question_tracker.application.tracking_service import TrackingService
 from question_tracker.domain.library import (
@@ -59,6 +62,7 @@ from question_tracker.domain.tracking import (
     Attempt,
     AttemptStatus,
     QuestionSet,
+    QuestionSetKind,
     SetupState,
     latest_attempt,
 )
@@ -100,6 +104,7 @@ STATUS_SHORTCUTS = {
 }
 
 ZOOM_STEP = 10
+GRID_MARGIN = 18
 
 
 @dataclass(frozen=True, slots=True)
@@ -107,14 +112,12 @@ class TrackerMetrics:
     appearance: TrackerAppearance = DEFAULT_APPEARANCE
     cell_margin: int = 3
     stack_margin: int = 4
-    attempt_max_x_steps: int = 4
     selection_outline_thickness: int = 2
     heading_row_height: int = 20
     topic_row_height: int = 20
     topic_text_size: int = 10
     topic_line_thickness: int = 1
     vertical_spacing: int = 2
-    topic_spacing: int = 2
     section_padding: int = 10
 
     @property
@@ -138,6 +141,11 @@ def _scaled(value: float, scale: float) -> int:
     return max(1, round(value * scale))
 
 
+def _text_pixels(size: int, scale: float) -> int:
+    """Use the configured pixel size at the default tracker zoom."""
+    return max(1, round(size * scale * 100 / DEFAULT_ZOOM_PERCENT))
+
+
 class HierarchyHeadingLabel(QLabel):
     """Main-tracker heading; its grid span, never its text, determines width."""
 
@@ -148,10 +156,10 @@ class HierarchyHeadingLabel(QLabel):
         self.line_thickness = _scaled(appearance.hierarchy_line_thickness, scale)
         self._label_gap = _scaled(metrics.cell_margin, scale)
         font = self.font()
-        font.setPixelSize(_scaled(appearance.hierarchy_heading_text_size, scale))
+        font.setPixelSize(_text_pixels(appearance.hierarchy_heading_text_size, scale))
         font.setBold(False)
         self.setFont(font)
-        self.setFixedHeight(_scaled(metrics.heading_row_height, scale))
+        self.setFixedHeight(max(self.fontMetrics().height(), _scaled(metrics.heading_row_height, scale)))
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
 
     def set_leaf_span(self, first: QWidget, last: QWidget) -> None:
@@ -181,11 +189,14 @@ class HierarchyHeadingLabel(QLabel):
         text = self.fontMetrics().elidedText(
             self.text(), Qt.TextElideMode.ElideRight, rect.width()
         )
-        painter.drawText(rect, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, text)
-        line_start = rect.left() + self.fontMetrics().horizontalAdvance(text) + self._label_gap
-        if line_start < rect.right():
-            painter.setPen(QPen(colour, self.line_thickness))
-            painter.drawLine(line_start, rect.center().y(), rect.right(), rect.center().y())
+        painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, text)
+        if self._leaf_span[0] is not self._leaf_span[1]:
+            gap = self.fontMetrics().horizontalAdvance(text) // 2 + self._label_gap + 1
+            centre = rect.center()
+            painter.setPen(QPen(self.palette().mid().color(), self.line_thickness))
+            if centre.x() - gap > rect.left():
+                painter.drawLine(rect.left(), centre.y(), centre.x() - gap, centre.y())
+                painter.drawLine(centre.x() + gap, centre.y(), rect.right(), centre.y())
 
 
 class TopicBandLabel(QLabel):
@@ -198,33 +209,30 @@ class TopicBandLabel(QLabel):
         self.line_thickness = _scaled(TRACKER_METRICS.topic_line_thickness, scale)
         self._label_gap = _scaled(TRACKER_METRICS.cell_margin, scale)
         font = self.font()
-        font.setPixelSize(_scaled(appearance.label_text_size, scale))
+        font.setPixelSize(_text_pixels(appearance.label_text_size, scale))
         font.setBold(False)
         self.setFont(font)
         self.setToolTip(text)
-        self.setFixedHeight(_scaled(max(TRACKER_METRICS.topic_row_height, appearance.label_text_size + 6), scale))
+        self.setFixedHeight(max(self.fontMetrics().height() + 3, _scaled(TRACKER_METRICS.topic_row_height, scale)))
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self.text_colour = QColor(appearance.label_text_colour)
 
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        rect = self.contentsRect().adjusted(self.line_thickness, 0, -self.line_thickness, 0)
-        metrics = self.fontMetrics()
-        text = metrics.elidedText(
-            self.text(), Qt.TextElideMode.ElideRight,
-            max(0, rect.width() - self._label_gap * 2),
-        )
-        baseline = rect.top() + (rect.height() - metrics.height()) / 2 + metrics.ascent()
+        # Tint the band towards a background that contrasts with the user's
+        # text colour. The leading edge retains the exact saved topic colour.
+        base = QColor(contrasting_text_colour(self.text_colour.name()))
+        tint = QColor(self.topic_colour)
+        tint.setAlpha(85)
+        rect = self.contentsRect()
+        painter.fillRect(rect, base)
+        painter.fillRect(rect, tint)
+        painter.fillRect(rect.left(), 0, self.line_thickness + 1, rect.height(), self.topic_colour)
+        rect.adjust(self._label_gap + self.line_thickness + 1, 0, -self._label_gap, 0)
         painter.setPen(self.text_colour)
         painter.setFont(self.font())
-        painter.drawText(rect.left(), round(baseline), text)
-        line_start = rect.left() + metrics.horizontalAdvance(text) + self._label_gap
-        if line_start < rect.right():
-            painter.setPen(QPen(self.contrast_colour, self.line_thickness * 2))
-            painter.drawLine(line_start, rect.center().y(), rect.right(), rect.center().y())
-            painter.setPen(QPen(self.topic_colour, self.line_thickness))
-            painter.drawLine(line_start, rect.center().y(), rect.right(), rect.center().y())
+        text = self.fontMetrics().elidedText(self.text(), Qt.TextElideMode.ElideRight, rect.width())
+        painter.drawText(rect, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, text)
 
 
 def attempt_tooltip(attempt: Attempt) -> str:
@@ -234,9 +242,23 @@ def attempt_tooltip(attempt: Attempt) -> str:
     return f"{style.label}\nDate: {timestamp}\nNote: {note}"
 
 
+class SquareButton(QPushButton):
+    """Select on click. Reserve double-click for the original detail action."""
+    activated = Signal()
+
+    def mouseDoubleClickEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.setDown(False)
+            event.accept()
+            self.activated.emit()
+            return
+        super().mouseDoubleClickEvent(event)
+
+
 class AttemptStackWidget(QWidget):
     attempt_clicked = Signal(str)
     details_requested = Signal()
+    selected = Signal()
 
     def __init__(
         self,
@@ -250,51 +272,65 @@ class AttemptStackWidget(QWidget):
         super().__init__(parent)
         self.setObjectName(f"attemptStack-{column.question.id}")
         metrics = TrackerMetrics(appearance)
+        margin = _scaled(metrics.stack_margin, scale)
+        side = _scaled(appearance.question_box_size, scale)
+        if refined:
+            # Attempts are ordered oldest first. Keep the newest immediately
+            # above its predecessors, with a stable height as history grows.
+            strip = min(_scaled(appearance.attempt_stack_offset, scale), max(1, side // 5))
+            gap = max(1, round(2 * scale))
+            self.setFixedSize(side + 2 * margin, side + 2 * margin + 3 * (gap + strip))
+            square = SquareButton(self)
+            square.setGeometry(margin, margin, side, side)
+            square.setCursor(Qt.CursorShape.PointingHandCursor)
+            square.clicked.connect(self.selected)
+            square.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            if not column.attempts:
+                square.setObjectName(f"unattemptedButton-{column.question.id}")
+                square.setAccessibleName(f"{column.visible_label}, unattempted")
+                square.setToolTip("Unattempted · Double-click for history")
+                square.setStyleSheet(
+                    "background: transparent; border: 1px solid #90949c; border-radius: 1px; padding: 0;"
+                )
+                square.activated.connect(self.details_requested)
+                return
+
+            latest = column.attempts[-1].attempt
+            self._style_attempt(square, latest, column.visible_label)
+            square.setToolTip(attempt_tooltip(latest) + "\nDouble-click to edit")
+            square.activated.connect(lambda: self.attempt_clicked.emit(latest.id))
+            for index, view in enumerate(reversed(column.attempts[-4:-1])):
+                button = QPushButton(self)
+                self._style_attempt(button, view.attempt, column.visible_label)
+                button.setGeometry(margin, margin + side + gap + index * (gap + strip), side, strip)
+                button.setToolTip(attempt_tooltip(view.attempt) + "\nClick to edit")
+                button.clicked.connect(
+                    lambda checked=False, aid=view.attempt.id: self.attempt_clicked.emit(aid)
+                )
+            return
+
+        # The compact tracker in Marking still uses overlapping attempts.
         history_steps = max(0, len(column.attempts) - 1)
-        visible_steps = min(history_steps, metrics.attempt_max_x_steps) if refined else history_steps
-        stack_height = (
-            appearance.question_box_size + metrics.stack_margin * 2
-            + visible_steps * appearance.attempt_stack_offset
-        )
+        stack_height = appearance.question_box_size + 2 * metrics.stack_margin + history_steps * appearance.attempt_stack_offset
         self.setFixedSize(_scaled(metrics.stack_width, scale), _scaled(stack_height, scale))
         if not column.attempts:
             empty = QPushButton("", self)
             empty.setObjectName(f"unattemptedButton-{column.question.id}")
             empty.setToolTip("Unattempted")
-            empty.setGeometry(
-                _scaled(metrics.stack_margin, scale),
-                _scaled(metrics.stack_margin, scale),
-                _scaled(appearance.question_box_size, scale),
-                _scaled(appearance.question_box_size, scale),
-            )
-            empty.setStyleSheet(
-                "background: palette(base); border: 1px solid palette(text);"
-                if refined else "background: white; border: 1px solid #999; color: #555;"
-            )
+            empty.setGeometry(margin, margin, side, side)
+            empty.setStyleSheet("background: white; border: 1px solid #999; color: #555;")
             empty.clicked.connect(self.details_requested)
             return
 
         for index, attempt_view in enumerate(column.attempts):
             attempt = attempt_view.attempt
             style = ATTEMPT_STYLES[attempt.status]
-            horizontal_offset = 0
-            vertical_offset = index * appearance.attempt_stack_offset
-            if refined:
-                # Keep all attempt widgets/history; compress long stacks into
-                # the existing horizontal offset budget on both axes.
-                vertical_offset = (
-                    index * visible_steps * appearance.attempt_stack_offset / max(1, history_steps)
-                )
             button = QPushButton("", self)
             button.setAccessibleName(style.label)
             button.setObjectName(f"attemptButton-{attempt.id}")
             button.setProperty("attemptId", attempt.id)
-            button.setGeometry(
-                _scaled(metrics.stack_margin + horizontal_offset, scale),
-                _scaled(metrics.stack_margin + vertical_offset, scale),
-                _scaled(appearance.question_box_size, scale),
-                _scaled(appearance.question_box_size, scale),
-            )
+            offset = metrics.stack_margin + index * appearance.attempt_stack_offset
+            button.setGeometry(margin, _scaled(offset, scale), side, side)
             border_width = 3 if attempt_view.is_latest else 1
             button.setStyleSheet(
                 f"background: {style.colour}; color: {style.text_colour}; "
@@ -302,11 +338,21 @@ class AttemptStackWidget(QWidget):
             )
             button.setToolTip(attempt_tooltip(attempt))
             button.clicked.connect(
-                lambda checked=False, attempt_id=attempt.id: self.attempt_clicked.emit(
-                    attempt_id
-                )
+                lambda checked=False, attempt_id=attempt.id: self.attempt_clicked.emit(attempt_id)
             )
             button.raise_()
+
+    @staticmethod
+    def _style_attempt(button, attempt, label):
+        style = ATTEMPT_STYLES[attempt.status]
+        button.setObjectName(f"attemptButton-{attempt.id}")
+        button.setProperty("attemptId", attempt.id)
+        button.setAccessibleName(f"{label}, {style.label}")
+        button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        button.setCursor(Qt.CursorShape.PointingHandCursor)
+        button.setStyleSheet(
+            f"background: {style.colour}; border: none; border-radius: 0; padding: 0;"
+        )
 
 
 class QuestionCell(QFrame):
@@ -330,7 +376,7 @@ class QuestionCell(QFrame):
         self.setObjectName(f"questionCell-{column.question.id}")
         self.setFixedWidth(_scaled(TrackerMetrics(appearance).cell_width, scale))
         if refined:
-            self.setToolTip("Click around the attempt boxes to view all attempts.")
+            self.setToolTip(f"{column.visible_label} · Double-click for all attempts")
             self.setContextMenuPolicy(Qt.ContextMenuPolicy.ActionsContextMenu)
             view_attempts = QAction("View Attempts…", self)
             view_attempts.setObjectName("viewQuestionAttemptsAction")
@@ -357,6 +403,7 @@ class QuestionCell(QFrame):
         self.label_button.hide()
 
         self.attempt_stack = AttemptStackWidget(column, scale, appearance=appearance, refined=refined)
+        self.attempt_stack.selected.connect(lambda: self.selected.emit(column.question.id))
         self.attempt_stack.attempt_clicked.connect(
             lambda attempt_id: self.attempt_requested.emit(
                 column.question.id, attempt_id
@@ -376,6 +423,8 @@ class QuestionCell(QFrame):
         self.set_selected(False)
 
     def set_selected(self, selected: bool) -> None:
+        if getattr(self, "is_selected", None) == selected:
+            return
         self.is_selected = selected
         border = "2px solid #1267c4" if selected and not self._refined else "2px solid transparent"
         self.setStyleSheet(
@@ -388,9 +437,7 @@ class QuestionCell(QFrame):
         super().paintEvent(event)
         if not self._refined or not self.is_selected:
             return
-        bounds = QRect()
-        for button in self.attempt_stack.findChildren(QPushButton):
-            bounds = bounds.united(button.geometry())
+        bounds = self.attempt_stack.findChild(SquareButton).geometry()
         bounds.translate(self.attempt_stack.pos())
         padding = self._selection_width
         inset = (self._selection_width + 1) // 2
@@ -398,7 +445,7 @@ class QuestionCell(QFrame):
             self.rect().adjusted(inset, inset, -inset, -inset)
         )
         painter = QPainter(self)
-        pen = QPen(self.palette().color(QPalette.ColorRole.Highlight))
+        pen = QPen(self.palette().color(QPalette.ColorRole.WindowText))
         pen.setWidth(self._selection_width)
         painter.setPen(pen)
         painter.drawRect(bounds)
@@ -408,7 +455,6 @@ class QuestionCell(QFrame):
             self.selected.emit(self.column.question.id)
             if self._refined:
                 event.accept()
-                self.details_requested.emit(self.column.question.id)
                 return
         super().mousePressEvent(event)
 
@@ -428,17 +474,21 @@ class AttemptEditorDialog(QDialog):
         self.status_combo = QComboBox()
         self.status_combo.setObjectName("attemptStatusCombo")
         for status, style in ATTEMPT_STYLES.items():
-            self.status_combo.addItem(style.label, status.value)
+            self.status_combo.addItem(swatch(style.colour), style.label, status.value)
         self.status_combo.setCurrentIndex(
             self.status_combo.findData(attempt.status.value)
         )
 
         self.note_edit = QPlainTextEdit(attempt.note)
         self.note_edit.setObjectName("attemptNoteEdit")
-        self.note_edit.setMinimumWidth(340)
+        self.resize(450, 350)
+        self.note_edit.setPlaceholderText("Add a note about this attempt")
+        self.note_edit.setAccessibleName("Attempt note")
+        self.status_combo.setAccessibleName("Status")
 
         delete_button = QPushButton("Delete attempt")
         delete_button.setObjectName("deleteAttemptButton")
+        delete_button.setAutoDefault(False)
         delete_button.clicked.connect(self._request_delete)
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Save
@@ -447,11 +497,13 @@ class AttemptEditorDialog(QDialog):
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
 
-        layout = QVBoxLayout(self)
-        layout.addWidget(QLabel("Status"))
+        primary(buttons.button(QDialogButtonBox.StandardButton.Save))
+        layout = dialog_layout(self, "Edit attempt", attempt.timestamp.astimezone().strftime("%d %b %Y, %H:%M"))
+        layout.addWidget(heading("Status"))
         layout.addWidget(self.status_combo)
-        layout.addWidget(QLabel("Attempt note"))
-        layout.addWidget(self.note_edit)
+        layout.addWidget(heading("Attempt note"))
+        layout.addWidget(self.note_edit, 1)
+        layout.addWidget(divider())
         row = QHBoxLayout()
         row.addWidget(delete_button)
         row.addStretch()
@@ -470,6 +522,8 @@ class AttemptEditorDialog(QDialog):
                 self,
                 "Delete attempt",
                 "Delete this attempt? Other attempts will be preserved.",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+                QMessageBox.StandardButton.Cancel,
             )
             == QMessageBox.StandardButton.Yes
         ):
@@ -499,6 +553,9 @@ class QuestionAttemptsDialog(QDialog):
 
         self.attempts_table = QTableWidget(0, 4)
         self.attempts_table.setObjectName("attemptsTable")
+        self.attempts_table.verticalHeader().hide()
+        self.attempts_table.verticalHeader().setDefaultSectionSize(32)
+        self.attempts_table.setShowGrid(False)
         self.attempts_table.setHorizontalHeaderLabels(
             ("Status", "Date", "Note", "Latest")
         )
@@ -512,6 +569,7 @@ class QuestionAttemptsDialog(QDialog):
             QAbstractItemView.EditTrigger.NoEditTriggers
         )
         header = self.attempts_table.horizontalHeader()
+        header.setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
@@ -543,12 +601,14 @@ class QuestionAttemptsDialog(QDialog):
         actions.addStretch()
         actions.addWidget(close_button)
 
-        layout = QVBoxLayout(self)
-        layout.addWidget(
-            QLabel("Hover an attempt in the tracker for a quick summary, or manage several here.")
-        )
+        layout = dialog_layout(self, f"Question {visible_label} · Attempt history")
+        self.summary = hint("")
+        layout.addWidget(self.summary)
         layout.addWidget(self.attempts_table)
         layout.addLayout(actions)
+        for button in (self.delete_button, self.select_all_button, self.edit_button):
+            button.setAutoDefault(False)
+        close_button.setDefault(True)
 
         undo_stack.indexChanged.connect(self._reload)
         self._reload()
@@ -557,13 +617,16 @@ class QuestionAttemptsDialog(QDialog):
         del index
         attempts = self.service.attempts_for_question(self.question_id)
         newest = latest_attempt(attempts)
+        self.summary.setText(
+            f"{len(attempts)} attempt{'s' if len(attempts) != 1 else ''}   ·   Double-click a row to edit it."
+            if attempts else "No attempts recorded for this question."
+        )
         self.attempts_table.setRowCount(len(attempts))
         for row, attempt in enumerate(reversed(attempts)):
             style = ATTEMPT_STYLES[attempt.status]
             status_item = QTableWidgetItem(style.label)
             status_item.setData(self.ATTEMPT_ID_ROLE, attempt.id)
-            status_item.setForeground(QColor(style.text_colour))
-            status_item.setBackground(QColor(style.colour))
+            status_item.setIcon(swatch(style.colour))
             self.attempts_table.setItem(row, 0, status_item)
             self.attempts_table.setItem(
                 row,
@@ -572,7 +635,9 @@ class QuestionAttemptsDialog(QDialog):
                     attempt.timestamp.astimezone().strftime("%d %b %Y, %H:%M")
                 ),
             )
-            self.attempts_table.setItem(row, 2, QTableWidgetItem(attempt.note if attempt.note.strip() else "No note"))
+            note = QTableWidgetItem(attempt.note if attempt.note.strip() else "No note")
+            note.setToolTip(attempt.note)
+            self.attempts_table.setItem(row, 2, note)
             self.attempts_table.setItem(
                 row,
                 3,
@@ -634,6 +699,8 @@ class QuestionAttemptsDialog(QDialog):
                 self,
                 "Delete attempts",
                 f"Delete {len(attempts)} selected {noun}?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+                QMessageBox.StandardButton.Cancel,
             )
             != QMessageBox.StandardButton.Yes
         ):
@@ -745,8 +812,6 @@ class TrackerScreen(QWidget):
         if on_back is not None:
             back_button.clicked.connect(on_back)
 
-        heading = QLabel("Question Tracker")
-        heading.setStyleSheet("font-size: 20px; font-weight: bold;")
         self.undo_button = QPushButton("Undo")
         self.undo_button.setObjectName("undoButton")
         self.undo_button.clicked.connect(undo_stack.undo)
@@ -763,19 +828,50 @@ class TrackerScreen(QWidget):
         self.appearance_button.setObjectName("trackerAppearanceButton")
         self.appearance_button.clicked.connect(self._open_appearance)
 
-        selected_controls = QHBoxLayout()
+        self.toolbar = QFrame(self)
+        self.toolbar.setObjectName("markingToolbar")
+        self.toolbar.setStyleSheet("""
+            QFrame#markingToolbar {
+                background: palette(button); border: 1px solid palette(mid); border-radius: 9px;
+            }
+            #markingToolbar QPushButton, #markingToolbar QToolButton {
+                background: transparent; border: 1px solid transparent;
+                border-radius: 4px; padding: 4px 6px;
+            }
+            #markingToolbar QPushButton:hover, #markingToolbar QToolButton:hover {
+                background: palette(highlight);
+            }
+            #markingToolbar QLabel { font-weight: 600; }
+        """)
+        shadow = QGraphicsDropShadowEffect(self.toolbar)
+        shadow.setColor(QColor(0, 0, 0, 42))
+        shadow.setBlurRadius(16)
+        shadow.setOffset(0, 3)
+        self.toolbar.setGraphicsEffect(shadow)
+        selected_controls = QHBoxLayout(self.toolbar)
+        selected_controls.setContentsMargins(10, 7, 10, 7)
+        selected_controls.setSpacing(5)
+        self.selection_label = QLabel()
+        self.selection_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.selection_label.setMinimumWidth(42)
+        self.selection_label.setMaximumWidth(100)
+        self.selection_label.setTextFormat(Qt.TextFormat.PlainText)
+        selected_controls.addWidget(self.selection_label)
         for shortcut, status in STATUS_SHORTCUTS.items():
             style = ATTEMPT_STYLES[status]
-            button = QPushButton(f"{shortcut}  {style.label}")
+            button = QPushButton(shortcut)
             button.setObjectName(f"mark{status.value.title().replace('_', '')}Button")
+            button.setAccessibleName(style.label)
+            button.setToolTip(f"{style.label} ({shortcut})")
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+            button.setFixedSize(28, 28)
             button.setStyleSheet(
-                f"background: {style.colour}; color: {style.text_colour}; "
-                f"font-weight: bold; padding: {TRACKER_METRICS.cell_margin}px;"
+                f"QPushButton {{ background: {style.colour}; color: {style.text_colour}; "
+                "font-weight: 600; padding: 0; border: 1px solid transparent; border-radius: 4px; }"
+                "QPushButton:hover, QPushButton:focus { border-color: palette(window-text); }"
             )
             button.clicked.connect(
-                lambda checked=False, selected_status=status: self.mark_selected(
-                    selected_status
-                )
+                lambda checked=False, selected_status=status: self.mark_selected(selected_status)
             )
             self.status_buttons[status] = button
             selected_controls.addWidget(button)
@@ -792,39 +888,22 @@ class TrackerScreen(QWidget):
             lambda: self._edit_question_note(self.selected_question_id)
             if self.selected_question_id is not None else None
         )
-        selected_controls.addWidget(QLabel("Selected question:"))
+        selected_controls.addSpacing(4)
         selected_controls.addWidget(self.bookmark_button)
         selected_controls.addWidget(self.note_button)
-        selected_controls.addStretch()
-        selected_controls.addWidget(self.undo_button)
-        selected_controls.addWidget(self.redo_button)
-        self.navigation_tree = ManagedLibraryTree()
-        self.navigation_tree.reorder_requested.connect(self._reorder_sheet)
-        self.navigation_tree.setObjectName("trackerNavigationTree")
-        self.navigation_tree.setHeaderLabel("Managed library")
-        self.navigation_tree.currentItemChanged.connect(
-            self._navigation_item_selected
+        self.history_button = QPushButton("History")
+        self.history_button.setToolTip("View, edit or delete attempts for the selected question")
+        self.history_button.clicked.connect(
+            lambda: self._open_question_attempts(self.selected_question_id)
+            if self.selected_question_id is not None else None
         )
-        expand_button = QPushButton("Expand All")
-        expand_button.setObjectName("expandAllButton")
-        expand_button.clicked.connect(self.navigation_tree.expandAll)
-        collapse_button = QPushButton("Collapse All")
-        collapse_button.setObjectName("collapseAllButton")
-        collapse_button.clicked.connect(self.navigation_tree.collapseAll)
-        nav_controls = QHBoxLayout()
-        nav_controls.addWidget(expand_button)
-        nav_controls.addWidget(collapse_button)
-        left = QWidget()
-        left_layout = QVBoxLayout(left)
-        left_layout.setContentsMargins(0, 0, 0, 0)
-        left_layout.addWidget(self.navigation_tree)
-        left_layout.addLayout(nav_controls)
+        selected_controls.addWidget(self.history_button)
+        self.navigation_tree: ManagedLibraryTree | None = None
+        self.sheet_browser: QDialog | None = None
 
-        self.title_label = QLabel("Select a ready question set")
+        self.title_label = NameLabel("Select a ready question set")
         self.title_label.setObjectName("trackerTitleLabel")
         self.title_label.setStyleSheet("font-size: 18px; font-weight: bold;")
-        self.summary_label = QLabel("")
-        self.summary_label.setObjectName("progressSummaryLabel")
         self.edit_questions_button = QPushButton("Edit Questions")
         self.edit_questions_button.setObjectName("editQuestionsButton")
         self.edit_questions_button.clicked.connect(self._edit_questions)
@@ -846,58 +925,61 @@ class TrackerScreen(QWidget):
         self.zoom_in_button.clicked.connect(lambda: self.change_zoom(ZOOM_STEP))
         self.zoom_out_button.setEnabled(self.zoom_percent > MIN_ZOOM_PERCENT)
         self.zoom_in_button.setEnabled(self.zoom_percent < MAX_ZOOM_PERCENT)
+        # MainWindow owns the menu entries. Preserve their existing command
+        # targets and shortcuts without duplicating them in the workspace.
+        for control in (self.zoom_in_button, self.zoom_out_button, self.zoom_label,
+                        self.appearance_button, self.undo_button, self.redo_button):
+            control.setParent(self)
+            control.hide()
         tracker_header = QHBoxLayout()
-        tracker_header.setSpacing(4)
-        tracker_header.addWidget(back_button)
-        tracker_header.addWidget(heading)
-        tracker_header.addWidget(self.title_label)
+        tracker_header.setContentsMargins(18, 12, 18, 8)
+        tracker_header.setSpacing(8)
+        self.tracker_header = tracker_header
+        self.back_button = back_button
+        titles = QHBoxLayout()
+        titles.addWidget(back_button)
+        self.title_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.title_label.setTextFormat(Qt.TextFormat.PlainText)
+        titles.addWidget(self.title_label, 1)
+        tracker_header.addLayout(titles, 1)
+        actions = QHBoxLayout()
+        tracker_header.addLayout(actions)
         self.bookmark_filter_combo = QComboBox()
         self.bookmark_filter_combo.setObjectName("bookmarkFilterCombo")
+        self.bookmark_filter_combo.setAccessibleName("Filter by bookmark")
+        self.bookmark_filter_combo.setMaximumWidth(210)
         self.bookmark_filter_combo.currentIndexChanged.connect(self._bookmark_filter_changed)
-        tracker_header.addWidget(QLabel("Show:"))
-        tracker_header.addWidget(self.bookmark_filter_combo)
-        tracker_header.addStretch()
-        tracker_header.addWidget(self.zoom_out_button)
-        tracker_header.addWidget(self.zoom_label)
-        tracker_header.addWidget(self.zoom_in_button)
-        tracker_header.addWidget(self.edit_questions_button)
-        tracker_header.addWidget(self.open_marking_button)
-        tracker_header.addWidget(self.appearance_button)
+        self.bookmark_filter_combo.setMinimumWidth(112)
+        actions.addWidget(self.bookmark_filter_combo, 1)
+        actions.addWidget(self.edit_questions_button)
+        actions.addWidget(self.open_marking_button)
 
         self.tracker_scroll = QScrollArea()
         self.tracker_scroll.setObjectName("trackerScrollArea")
+        self.tracker_scroll.setFrameShape(QFrame.Shape.NoFrame)
         self.tracker_scroll.setWidgetResizable(True)
-        self.tracker_scroll.setHorizontalScrollBarPolicy(
-            Qt.ScrollBarPolicy.ScrollBarAsNeeded
-        )
-        self.empty_label = QLabel("Select a ready question set from the library tree.")
+        self.tracker_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.empty_label = QLabel("Choose a module from Home or a question set from the library.")
         self.empty_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.tracker_scroll.setWidget(self.empty_label)
-
-        right = QWidget()
-        right_layout = QVBoxLayout(right)
-        right_layout.setContentsMargins(0, 0, 0, 0)
-        right_layout.addWidget(self.summary_label)
-        right_layout.addWidget(self.tracker_scroll)
-
-        splitter = QSplitter()
-        splitter.setObjectName("trackerSplitter")
-        splitter.addWidget(left)
-        splitter.addWidget(right)
-        splitter.setSizes([270, 930])
-
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(6, 6, 6, 6)
-        layout.setSpacing(4)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
         layout.addLayout(tracker_header)
-        layout.addLayout(selected_controls)
-        layout.addWidget(splitter)
+        layout.addWidget(self.tracker_scroll, 1)
+
+        self._capacity = 0
+        self._reflow_timer = QTimer(self)
+        self._reflow_timer.setSingleShot(True)
+        self._reflow_timer.timeout.connect(self._reflow)
+        self.tracker_scroll.viewport().installEventFilter(self)
+        self.toolbar.installEventFilter(self)
+        self.toolbar.raise_()
 
         self._install_shortcuts()
         install_bookmark_menu(self.bookmark_button, service, undo_stack,
                               lambda: self.selected_question_id, self.refresh_current)
         self._set_marking_enabled(False)
-        self._populate_navigation(initial_question_set_id)
         self._populate_bookmark_filter()
         if initial_question_set_id is not None:
             self.load_question_set(initial_question_set_id)
@@ -964,30 +1046,35 @@ class TrackerScreen(QWidget):
     def select_question(self, question_id: str, reveal: bool = False) -> None:
         if question_id not in self.question_cells:
             return
+        previous = self.question_cells.get(self.selected_question_id)
+        if previous is not None and previous is not self.question_cells[question_id]:
+            previous.set_selected(False)
         self.selected_question_id = question_id
         question_set_id = self.question_set_by_question.get(question_id)
         if question_set_id is not None:
             self.current_question_set_id = question_set_id
         self.snapshot = self._snapshot_for_question(question_id)
-        for cell_id, cell in self.question_cells.items():
-            cell.set_selected(cell_id == question_id)
-        question = self.question_cells[question_id].column.question
+        cell = self.question_cells[question_id]
+        cell.set_selected(True)
+        question = cell.column.question
+        self.selection_label.setText(cell.column.visible_label)
+        self.selection_label.setToolTip(f"{self.snapshot.question_set.display_name} · {cell.column.visible_label}")
         self.bookmark_button.refresh_state()
         self.note_button.setText("Note ●" if question.note else "Note")
         self.note_button.setToolTip(question.note or "Edit selected question note")
+        self._position_toolbar()
         if reveal:
             self._scroll_revision += 1
             revision = self._scroll_revision
 
             def reveal_selected() -> None:
                 if revision == self._scroll_revision and question_id in self.question_cells:
-                    self.tracker_scroll.ensureWidgetVisible(
-                        self.question_cells[question_id], 24, 24
-                    )
+                    self._reveal_selection()
 
             reveal_selected()
             QTimer.singleShot(0, self, reveal_selected)
-        self.setFocus(Qt.FocusReason.OtherFocusReason)
+        if not text_entry_has_focus():
+            self.setFocus(Qt.FocusReason.OtherFocusReason)
 
     def navigate(self, offset: int) -> None:
         if self.snapshot is None:
@@ -1071,169 +1158,204 @@ class TrackerScreen(QWidget):
                 return
         super().keyPressEvent(event)
 
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        available = self.width()
+        if not self.back_button.isHidden():
+            available -= self.back_button.sizeHint().width()
+        self.tracker_header.setDirection(
+            QHBoxLayout.Direction.TopToBottom if available < 620 else QHBoxLayout.Direction.LeftToRight
+        )
+
     def showEvent(self, event) -> None:
         super().showEvent(event)
         QTimer.singleShot(0, self, self._focus_tracker_if_safe)
 
-    def resizeEvent(self, event) -> None:
-        super().resizeEvent(event)
-        if self.selected_question_id in self.question_cells:
-            QTimer.singleShot(
-                0, self,
-                lambda: self.tracker_scroll.ensureWidgetVisible(
-                    self.question_cells[self.selected_question_id], 12, 12
-                ) if self.selected_question_id in self.question_cells else None,
-            )
+    def eventFilter(self, watched, event):
+        if watched is self.tracker_scroll.viewport() and event.type() == QEvent.Type.Resize:
+            self._position_toolbar()
+            self._reflow_timer.start(0)
+        elif watched is self.toolbar and event.type() == QEvent.Type.LayoutRequest:
+            self._position_toolbar()
+        return super().eventFilter(watched, event)
+
+    def _position_toolbar(self):
+        viewport = self.tracker_scroll.viewport()
+        required = (self.toolbar.sizeHint().width() - self.bookmark_button.sizeHint().width()
+                    + self.bookmark_button.fontMetrics().horizontalAdvance("★ Other bookmarks") + 44)
+        self.bookmark_button.set_compact(viewport.width() < required)
+        self.toolbar.adjustSize()
+        origin = viewport.mapTo(self, viewport.rect().topLeft())
+        x = (viewport.width() - self.toolbar.width()) // 2
+        y = viewport.height() - self.toolbar.height() - 14
+        self.toolbar.move(origin.x() + max(0, x), origin.y() + max(0, y))
+
+    def _reveal_selection(self):
+        cell = self.question_cells.get(self.selected_question_id)
+        if cell is None:
+            return
+        viewport = self.tracker_scroll.viewport()
+        # The floating toolbar covers the bottom of the viewport. Include
+        # this area in the scroll calculation, even for the very last leaf.
+        top = cell.mapTo(viewport, cell.rect().topLeft()).y()
+        limit = viewport.height() - self.toolbar.height() - 26
+        bar = self.tracker_scroll.verticalScrollBar()
+        if top < 22:
+            bar.setValue(bar.value() + top - 22)
+        elif top + cell.height() > limit:
+            bar.setValue(bar.value() + top + cell.height() - limit)
+
+    def _row_capacity(self):
+        scale = self.zoom_percent / 100
+        metrics = TrackerMetrics(self.appearance)
+        gap = round(metrics.horizontal_spacing * scale)
+        pitch = _scaled(metrics.cell_width, scale) + gap
+        # Reserve the scrollbar even when hidden so wrapping can't toggle
+        # the scrollbar on and off near a row boundary.
+        width = self.tracker_scroll.maximumViewportSize().width()
+        if not self.tracker_scroll.isVisible():
+            width = self.window().width()
+        width -= self.tracker_scroll.verticalScrollBar().sizeHint().width()
+        return max(1, (width - 2 * GRID_MARGIN + gap) // pitch)
+
+    def _reflow(self):
+        if self.module_snapshot is None or self._attempt_history_open:
+            return
+        capacity = self._row_capacity()
+        if capacity != self._capacity:
+            widest = max((len(s.columns) for s in self.module_snapshot.question_sets), default=0)
+            if min(capacity, self._capacity) < widest:
+                self._render_snapshot(self.module_snapshot)
+            else:
+                self._capacity = capacity
+        self._position_toolbar()
+        self._scroll_revision += 1
+        self._reveal_selection()
 
     def _focus_tracker_if_safe(self) -> None:
         if not text_entry_has_focus():
             self.setFocus(Qt.FocusReason.ActiveWindowFocusReason)
 
     def _render_snapshot(self, snapshot: ModuleTrackerSnapshot) -> None:
-        horizontal_position = self.tracker_scroll.horizontalScrollBar().value()
         vertical_position = self.tracker_scroll.verticalScrollBar().value()
-        if snapshot.module is None:
-            title = (
-                snapshot.question_sets[0].question_set.display_name
-                if snapshot.question_sets
-                else "Question Tracker"
-            )
-        else:
-            title = f"{snapshot.module.module_name} — All question sets"
-        self.title_label.setText(title)
-        total = len(snapshot.columns)
-        complete_count = sum(
-            item.progress.complete for item in snapshot.question_sets
-        )
-        mastered_count = sum(
-            item.progress.mastered for item in snapshot.question_sets
-        )
+        title = snapshot.module.module_name if snapshot.module else "Question Tracker"
+        self.title_label.set_name(title)
+        complete_count = sum(item.progress.complete for item in snapshot.question_sets)
+        mastered_count = sum(item.progress.mastered for item in snapshot.question_sets)
         set_count = len(snapshot.question_sets)
-        self.summary_label.setText(
-            f"Attempted: {snapshot.attempted_count} / {total}    "
-            f"Complete sets: {complete_count} / {set_count}    "
-            f"Mastered sets: {mastered_count} / {set_count}"
+        self.title_label.setToolTip(
+            f"{title}\nAttempted: {snapshot.attempted_count} / {len(snapshot.columns)}\n"
+            f"Complete sets: {complete_count} / {set_count}\nMastered sets: {mastered_count} / {set_count}"
         )
         self.edit_questions_button.setEnabled(bool(snapshot.question_sets))
         self._set_marking_enabled(bool(snapshot.columns))
-
+        self._capacity = self._row_capacity()
+        scale = self.zoom_percent / 100
+        metrics = TrackerMetrics(self.appearance)
+        self.question_cells = {}
+        self.hierarchy_headings = {}
+        self.question_set_by_question = {}
         content = QWidget()
         content.setObjectName("trackerColumnsWidget")
         grid = QGridLayout(content)
         grid.setAlignment(Qt.AlignmentFlag.AlignTop)
-        scale = self.zoom_percent / 100
-        metrics = TrackerMetrics(self.appearance)
-        grid.setHorizontalSpacing(max(0, round(metrics.horizontal_spacing * scale)))
+        grid.setHorizontalSpacing(round(metrics.horizontal_spacing * scale))
         grid.setVerticalSpacing(_scaled(metrics.vertical_spacing, scale))
-        widest_set = max(
-            (len(item.columns) for item in snapshot.question_sets), default=1
-        )
-        # Let section headers use the available width without stretching leaf columns.
-        grid.setColumnStretch(widest_set, 1)
+        grid.setContentsMargins(GRID_MARGIN, 4, GRID_MARGIN, self.toolbar.sizeHint().height() + 34)
+        sections = []
+        widest = 1
+        for sheet in snapshot.question_sets:
+            if self.bookmark_filter_type_id and not sheet.columns:
+                continue
+            rows = wrapped_question_rows(sheet, self._capacity)
+            widest = max(widest, max(map(len, rows), default=1))
+            sections.append((sheet, rows))
+
+        # A final stretch column takes all remaining width. Each question
+        # column has exactly the same pitch, including under a long topic.
+        grid.setColumnStretch(widest, 1)
+        for index in range(widest):
+            grid.setColumnMinimumWidth(index, _scaled(metrics.cell_width, scale))
         row = 0
-        self.question_cells = {}
-        self.hierarchy_headings = {}
-        self.question_set_by_question = {}
-        for question_set_snapshot in snapshot.question_sets:
-            grid.addWidget(
-                self._section_header(question_set_snapshot),
-                row,
-                0,
-                1,
-                widest_set + 1,
-            )
+        previous_kind = None
+        for sheet, rows in sections:
+            kind = sheet.question_set.kind
+            if kind != previous_kind:
+                heading = QLabel("Problem Sheets" if kind is QuestionSetKind.PROBLEM_SHEET else "Past Papers")
+                heading.setObjectName("trackerCategory")
+                heading.setStyleSheet(
+                    "font-size: 16px; font-weight: 600; padding: 8px 0 6px 0; "
+                    "border: none; border-bottom: 1px solid palette(mid);"
+                )
+                grid.addWidget(heading, row, 0, 1, widest + 1)
+                row += 1
+                previous_kind = kind
+            grid.addWidget(self._section_header(sheet), row, 0, 1, widest + 1)
             row += 1
-
-            label_band_row = row
-            for span in question_set_snapshot.topic_spans:
-                label = TopicBandLabel(span.topic.title, span.topic.colour, scale, self.appearance)
-                label.setObjectName(
-                    f"topicSpan-{span.topic.id}-{span.start_column}-{span.end_column}"
-                )
-                grid.addWidget(
-                    label,
-                    label_band_row,
-                    span.start_column,
-                    1,
-                    span.end_column - span.start_column + 1,
-                )
-                grid.setRowMinimumHeight(
-                    label_band_row,
-                    _scaled(max(metrics.topic_row_height, self.appearance.label_text_size + 6) + metrics.topic_spacing, scale),
-                )
-            row += int(bool(question_set_snapshot.topic_spans))
-
-            heading_start_row = row
-            for heading_row in range(question_set_snapshot.heading_row_count):
-                grid.setRowMinimumHeight(
-                    heading_start_row + heading_row,
-                    _scaled(metrics.heading_row_height, scale),
-                )
-            for span in question_set_snapshot.hierarchy_headings:
-                label = HierarchyHeadingLabel(span.question.local_label, self.appearance, scale)
-                label.setObjectName(
-                    f"hierarchyHeading-{span.question.id}"
-                    if span.is_leaf
-                    else f"parentSpan-{span.question.id}"
-                )
-                label.setToolTip(span.visible_label)
-                grid.addWidget(
-                    label,
-                    heading_start_row + span.depth,
-                    span.start_column,
-                    1,
-                    span.end_column - span.start_column + 1,
-                    Qt.AlignmentFlag.AlignTop,
-                )
-                self.hierarchy_headings[span.question.id] = label
-
-            attempt_row = heading_start_row + question_set_snapshot.heading_row_count
-            for index, column in enumerate(question_set_snapshot.columns):
-                cell = QuestionCell(column, scale, appearance=self.appearance, refined=True)
-                cell.selected.connect(self.select_question)
-                cell.attempt_requested.connect(self._attempt_requested)
-                cell.details_requested.connect(self._open_question_attempts)
-                grid.addWidget(
-                    cell,
-                    attempt_row,
-                    index,
-                    1,
-                    1,
-                    Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignHCenter,
-                )
-                grid.setColumnMinimumWidth(index, _scaled(metrics.cell_width, scale))
-                self.question_cells[column.question.id] = cell
-                self.question_set_by_question[column.question.id] = (
-                    question_set_snapshot.question_set.id
-                )
-            for span in question_set_snapshot.hierarchy_headings:
-                self.hierarchy_headings[span.question.id].set_leaf_span(
-                    self.question_cells[question_set_snapshot.columns[span.start_column].question.id],
-                    self.question_cells[question_set_snapshot.columns[span.end_column].question.id],
-                )
-            if not question_set_snapshot.columns:
-                empty = QLabel("This ready question set has no leaf questions.")
-                empty.setStyleSheet("color: #202124;")
-                grid.addWidget(empty, attempt_row, 0)
-            row = attempt_row + 2
-            grid.setRowMinimumHeight(row - 1, _scaled(metrics.section_padding, scale))
-
-        column_count = max(1, widest_set)
-        column_width = _scaled(metrics.cell_width, scale)
-        column_spacing = max(0, round(metrics.horizontal_spacing * scale))
-        margins = grid.contentsMargins()
-        content.setMinimumWidth(
-            margins.left()
-            + margins.right()
-            + column_count * column_width
-            + max(0, column_count - 1) * column_spacing
-        )
+            for columns in rows:
+                row = self._render_row(grid, row, sheet, columns, scale)
+            if not rows:
+                grid.addWidget(QLabel("No questions yet."), row, 0, 1, widest + 1)
+                row += 1
+            grid.setRowMinimumHeight(row, _scaled(metrics.section_padding, scale))
+            row += 1
+        if not sections:
+            hint = ("No questions match this bookmark filter." if self.bookmark_filter_type_id
+                    else "No ready question sets in this module.")
+            grid.addWidget(QLabel(hint), row, 0, 1, widest + 1)
+        # A double-click may edit an attempt and refresh this grid before
+        # Qt has finished dispatching the event to the originating button.
+        old = self.tracker_scroll.takeWidget()
+        if old is not None:
+            old.hide()
+            old.deleteLater()
         self.tracker_scroll.setWidget(content)
-        if self.selected_question_id is not None:
+        self.toolbar.raise_()
+        if self.selected_question_id in self.question_cells:
             self.select_question(self.selected_question_id)
-        self._restore_scroll_position(
-            horizontal_position, vertical_position
-        )
+        self._restore_scroll_position(vertical_position)
+
+    def _render_row(self, grid, row, sheet, columns, scale):
+        """Clip label runs and hierarchy spans to this row of visible leaves."""
+        start, stop = columns.start, columns.stop
+        has_topics = False
+        for span in sheet.topic_spans:
+            first = max(span.start_column, start)
+            last = min(span.end_column, stop - 1)
+            if first <= last:
+                label = TopicBandLabel(span.topic.title, span.topic.colour, scale, self.appearance)
+                label.setObjectName(f"topicSpan-{span.topic.id}-{first}-{last}")
+                grid.addWidget(label, row, first - start, 1, last - first + 1)
+                has_topics = True
+        row += int(has_topics)
+        # Skip the second heading row for a row of simple numbered questions.
+        depth = 2 if any(sheet.columns[i].depth for i in columns) else 1
+        for index in columns:
+            column = sheet.columns[index]
+            cell = QuestionCell(column, scale, appearance=self.appearance, refined=True)
+            cell.selected.connect(lambda qid: self.select_question(qid, reveal=True))
+            cell.attempt_requested.connect(self._attempt_requested)
+            cell.details_requested.connect(self._open_question_attempts)
+            grid.addWidget(cell, row + depth, index - start, Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignHCenter)
+            self.question_cells[column.question.id] = cell
+            self.question_set_by_question[column.question.id] = sheet.question_set.id
+
+        for span in sheet.hierarchy_headings:
+            first = max(span.start_column, start)
+            last = min(span.end_column, stop - 1)
+            if first > last:
+                continue
+            label = HierarchyHeadingLabel(span.question.local_label, self.appearance, scale)
+            prefix = "hierarchyHeading" if span.is_leaf else "parentSpan"
+            label.setObjectName(f"{prefix}-{span.question.id}")
+            label.setToolTip(span.visible_label)
+            grid.addWidget(label, row + span.depth, first - start, 1, last - first + 1)
+            label.set_leaf_span(
+                self.question_cells[sheet.columns[first].question.id],
+                self.question_cells[sheet.columns[last].question.id],
+            )
+            self.hierarchy_headings.setdefault(span.question.id, label)
+        return row + depth + 1
 
     def _open_appearance(self) -> None:
         dialog = TrackerAppearanceDialog(self)
@@ -1316,26 +1438,32 @@ class TrackerScreen(QWidget):
         question_set = snapshot.question_set
         header = QWidget()
         header.setObjectName(f"questionSetSection-{question_set.id}")
-        layout = QVBoxLayout(header)
-        layout.setContentsMargins(0, TRACKER_METRICS.cell_margin, 0, TRACKER_METRICS.cell_margin)
-        layout.setSpacing(TRACKER_METRICS.vertical_spacing)
-        title = QLabel(question_set.display_name)
+        layout = QHBoxLayout(header)
+        layout.setContentsMargins(0, 6, 0, 4)
+        title = NameButton(question_set.display_name)
         title.setObjectName(f"questionSetHeading-{question_set.id}")
-        title.setToolTip(question_set.display_name + "\n" + question_set.general_note)
-        title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        font = title.font()
-        font.setBold(True)
-        title.setFont(font)
-        progress = QLabel(
+        title.setToolTip(f"Open {question_set.display_name} in Marking\n{question_set.general_note}".strip())
+        title.setCursor(Qt.CursorShape.PointingHandCursor)
+        title.setStyleSheet(
+            "QPushButton { font-weight: 600; font-size: 14px; text-align: left; "
+            "border: none; padding: 2px 0; background: transparent; }"
+            "QPushButton:hover, QPushButton:focus { text-decoration: underline; }"
+        )
+        title.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+        title.setMinimumWidth(1)
+        title.setEnabled(self.on_open_marking is not None)
+        title.clicked.connect(lambda: self._open_section_marking(question_set.id))
+        layout.addWidget(title)
+        layout.addStretch()
+        progress = QLabel(f"{snapshot.attempted_count} / {len(snapshot.columns)}")
+        progress.setObjectName(f"questionSetProgress-{question_set.id}")
+        progress.setStyleSheet("color: palette(placeholder-text); font-size: 12px;")
+        progress.setToolTip(
             f"Attempted {snapshot.attempted_count}/{len(snapshot.columns)}   "
             f"{'Complete' if snapshot.progress.complete else 'Incomplete'}   "
             f"{'Mastered' if snapshot.progress.mastered else 'Not Mastered'}"
         )
-        progress.setObjectName(f"questionSetProgress-{question_set.id}")
-        title_row = QHBoxLayout()
-        title_row.addWidget(title, 1)
-        title_row.addWidget(progress)
-        layout.addLayout(title_row)
+        layout.addWidget(progress)
         return header
 
     def _open_section_marking(self, question_set_id: str) -> None:
@@ -1343,24 +1471,20 @@ class TrackerScreen(QWidget):
             return
         snapshot = next((item for item in self.module_snapshot.question_sets
                          if item.question_set.id == question_set_id), None)
-        if snapshot is None or not snapshot.columns:
+        if snapshot is None:
             return
-        ids = {column.question.id for column in snapshot.columns}
-        selected = self.selected_question_id if self.selected_question_id in ids else snapshot.columns[0].question.id
+        ids = [column.question.id for column in snapshot.columns]
+        selected = self.selected_question_id if self.selected_question_id in ids else next(iter(ids), None)
         self.on_open_marking(question_set_id, selected)
 
-    def _restore_scroll_position(
-        self, horizontal_position: int, vertical_position: int
-    ) -> None:
+    def _restore_scroll_position(self, vertical_position: int) -> None:
         self._scroll_revision += 1
         revision = self._scroll_revision
 
         def restore() -> None:
             if revision != self._scroll_revision:
                 return
-            horizontal = self.tracker_scroll.horizontalScrollBar()
             vertical = self.tracker_scroll.verticalScrollBar()
-            horizontal.setValue(min(horizontal_position, horizontal.maximum()))
             vertical.setValue(min(vertical_position, vertical.maximum()))
 
         restore()
@@ -1386,6 +1510,7 @@ class TrackerScreen(QWidget):
     def _set_marking_enabled(self, enabled: bool) -> None:
         for button in self.status_buttons.values():
             button.setEnabled(enabled)
+        self.toolbar.setVisible(enabled)
         self.bookmark_button.setEnabled(enabled)
         self.note_button.setEnabled(enabled)
         self.open_marking_button.setEnabled(
@@ -1399,12 +1524,46 @@ class TrackerScreen(QWidget):
             self.current_question_set_id, self.selected_question_id
         )
 
+    def show_sheet_browser(self) -> None:
+        """Keep setup, navigation and drag/drop ordering available on demand."""
+        if self.sheet_browser is None:
+            self.sheet_browser = QDialog(self)
+            self.sheet_browser.setWindowTitle("Browse and reorder sheets")
+            self.sheet_browser.resize(460, 540)
+            layout = dialog_layout(self.sheet_browser, "Browse sheets",
+                "Double-click a sheet to open it. Drag within its category to reorder.")
+            self.navigation_tree = ManagedLibraryTree()
+            self.navigation_tree.reorder_requested.connect(self._reorder_sheet)
+            self.navigation_tree.setObjectName("trackerNavigationTree")
+            self.navigation_tree.setHeaderLabel("Modules and question sets")
+            self.navigation_tree.currentItemChanged.connect(self._navigation_item_selected)
+            self.navigation_tree.itemDoubleClicked.connect(
+                lambda item, _: self.sheet_browser.accept()
+                if item.data(0, self.QUESTION_SET_ID_ROLE) else None
+            )
+            layout.addWidget(self.navigation_tree)
+            controls = QHBoxLayout()
+            for text, callback in (("Expand all", self.navigation_tree.expandAll),
+                                   ("Collapse all", self.navigation_tree.collapseAll),
+                                   ("Done", self.sheet_browser.accept)):
+                button = QPushButton(text)
+                if text == "Done":
+                    controls.addStretch()
+                    primary(button)
+                button.clicked.connect(callback)
+                controls.addWidget(button)
+            layout.addLayout(controls)
+        self._populate_navigation(self.current_question_set_id)
+        self.sheet_browser.open()
+
     def _reorder_sheet(self, question_set_id: str, position: int) -> None:
         self.library_service.reorder_question_set(question_set_id, position)
         self._populate_navigation(self.current_question_set_id)
         self.refresh_current()
 
     def _populate_navigation(self, selected_id: str | None = None) -> None:
+        if self.navigation_tree is None:
+            return
         records: dict[
             str,
             dict[
@@ -1529,8 +1688,8 @@ class TrackerScreen(QWidget):
             return
         self._populate_navigation(self.current_question_set_id)
         if self.current_question_set_id is None:
-            self.title_label.setText("Setup not finished")
-            self.summary_label.setText("")
+            self.title_label.set_name("Setup not finished")
+            self.title_label.setToolTip("")
 
     def _edit_questions(self) -> None:
         if self.current_question_set_id is None:

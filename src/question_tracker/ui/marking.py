@@ -1,13 +1,16 @@
 from __future__ import annotations
-from question_tracker.ui.bookmark_controls import BookmarkButton, install_bookmark_menu, toggle_default_bookmark
 
 from collections.abc import Callable
 
-from PySide6.QtCore import Qt, Signal
+from shiboken6 import isValid
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QKeySequence, QShortcut, QUndoStack
+from PySide6.QtPdf import QPdfDocument
 from PySide6.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QDialog,
+    QFrame,
     QGridLayout,
     QHBoxLayout,
     QInputDialog,
@@ -18,6 +21,7 @@ from PySide6.QtWidgets import (
     QScrollArea,
     QSizePolicy,
     QSplitter,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -29,21 +33,22 @@ from question_tracker.application.tracker_view import (
     build_tracker_snapshot,
 )
 from question_tracker.application.tracking_service import TrackingService
-from question_tracker.domain.library import DocumentType, FileRole, LibraryModule
+from question_tracker.domain.library import FileAvailability, FileRole, LibraryModule
 from question_tracker.domain.tracking import AttemptStatus, SetupState
-from question_tracker.ui.colours import contrasting_text_colour
-from question_tracker.ui.layout_spacing import (
-    CONTROL_SPACING,
-    PAGE_MARGIN,
-    SECTION_SPACING,
-    compact_layout,
+from question_tracker.ui.bookmark_controls import (
+    BookmarkButton,
+    install_bookmark_menu,
+    toggle_default_bookmark,
 )
+from question_tracker.ui.layout_spacing import CONTROL_SPACING, compact_layout
 from question_tracker.ui.pdf_pane import PdfPane
 from question_tracker.ui.tracker import (
     ATTEMPT_STYLES,
     STATUS_SHORTCUTS,
     TRACKER_METRICS,
     AttemptEditorDialog,
+    HierarchyHeadingLabel,
+    TopicBandLabel,
     QuestionAttemptsDialog,
     QuestionCell,
     text_entry_has_focus,
@@ -56,7 +61,7 @@ from question_tracker.ui.tracker_commands import (
 )
 
 
-COMPACT_TRACKER_SCALE = 0.65
+COMPACT_TRACKER_SCALE = 0.6
 
 
 def _compact_scaled(value: int) -> int:
@@ -64,7 +69,7 @@ def _compact_scaled(value: int) -> int:
 
 
 class CompactQuestionStrip(QWidget):
-    """A single-set rendering of the existing tracker snapshot model."""
+    """A single horizontally scrollable row of tracker questions."""
 
     question_selected = Signal(str)
     attempt_requested = Signal(str, str)
@@ -73,12 +78,13 @@ class CompactQuestionStrip(QWidget):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.question_cells: dict[str, QuestionCell] = {}
+        self._selected_id: str | None = None
         self._scroll = QScrollArea()
         self._scroll.setObjectName("compactTrackerScroll")
+        self._scroll.setFrameShape(QFrame.Shape.NoFrame)
         self._scroll.setWidgetResizable(True)
-        self._scroll.setHorizontalScrollBarPolicy(
-            Qt.ScrollBarPolicy.ScrollBarAsNeeded
-        )
+        self._scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self._scroll)
@@ -86,91 +92,82 @@ class CompactQuestionStrip(QWidget):
     def render(
         self, snapshot: TrackerSnapshot | None, selected_question_id: str | None
     ) -> None:
+        # A history edit can rebuild the strip while Qt is still dispatching
+        # a click to the old question. Retire its widgets after that event.
+        previous = self._scroll.horizontalScrollBar().value()
+        old = self._scroll.takeWidget()
+        if old is not None:
+            old.hide()
+            old.deleteLater()
+        self.question_cells = {}
+        self._selected_id = selected_question_id
+        if snapshot is None or not snapshot.columns:
+            self.hide()
+            return
+
         content = QWidget()
         grid = QGridLayout(content)
+        grid.setContentsMargins(0, 0, 0, 0)
         grid.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
         metrics = TRACKER_METRICS
         grid.setHorizontalSpacing(_compact_scaled(metrics.horizontal_spacing))
         grid.setVerticalSpacing(_compact_scaled(metrics.vertical_spacing))
-        self.question_cells = {}
-        if snapshot is None or not snapshot.columns:
-            label = QLabel("Choose a ready question set with markable questions.")
-            label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            grid.addWidget(label, 0, 0)
-            self._scroll.setWidget(content)
-            return
 
-        row = 0
-        label_band_row = row
         for span in snapshot.topic_spans:
-            label = QLabel(span.topic.title)
+            label = TopicBandLabel(span.topic.title, span.topic.colour, COMPACT_TRACKER_SCALE)
             label.setObjectName(
                 f"compactTopicSpan-{span.topic.id}-{span.start_column}-{span.end_column}"
             )
-            label.setAlignment(
-                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
-            )
-            label.setFixedHeight(_compact_scaled(metrics.topic_row_height))
-            label.setStyleSheet(
-                f"color: {contrasting_text_colour(span.topic.colour)}; "
-                f"background: {span.topic.colour}; "
-                "border-bottom: 1px solid #6f7780; padding: 0px 3px;"
-            )
-            grid.addWidget(
-                label,
-                label_band_row,
-                span.start_column,
-                1,
-                span.end_column - span.start_column + 1,
-            )
-        row += int(bool(snapshot.topic_spans))
+            grid.addWidget(label, 0, span.start_column, 1, span.end_column - span.start_column + 1)
 
-        for heading_row in range(snapshot.heading_row_count):
-            grid.setRowMinimumHeight(
-                row + heading_row, _compact_scaled(metrics.heading_row_height)
-            )
-        for heading in snapshot.hierarchy_headings:
-            label = QLabel(heading.question.local_label)
-            label.setObjectName(f"compactHierarchyHeading-{heading.question.id}")
-            label.setToolTip(heading.visible_label)
-            label.setAlignment(
-                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
-            )
-            label.setFixedHeight(_compact_scaled(metrics.heading_row_height))
-            label.setStyleSheet(
-                "border-bottom: 1px solid #91a4b7; padding: 0px 2px;"
-            )
-            grid.addWidget(
-                label,
-                row + heading.depth,
-                heading.start_column,
-                1,
-                heading.end_column - heading.start_column + 1,
-            )
-
-        attempt_row = row + snapshot.heading_row_count
-        for column_index, column in enumerate(snapshot.columns):
-            cell = QuestionCell(column, COMPACT_TRACKER_SCALE)
+        row = int(bool(snapshot.topic_spans))
+        depth = 2 if any(column.depth for column in snapshot.columns) else 1
+        for index, column in enumerate(snapshot.columns):
+            cell = QuestionCell(column, COMPACT_TRACKER_SCALE, refined=True)
             cell.selected.connect(self.question_selected)
             cell.attempt_requested.connect(self.attempt_requested)
             cell.details_requested.connect(self.details_requested)
             cell.set_selected(column.question.id == selected_question_id)
-            grid.addWidget(
-                cell,
-                attempt_row,
-                column_index,
-                1,
-                1,
-                Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignHCenter,
-            )
-            grid.setColumnMinimumWidth(
-                column_index, _compact_scaled(metrics.cell_width)
-            )
+            grid.addWidget(cell, row + depth, index)
             self.question_cells[column.question.id] = cell
+
+        for heading in snapshot.hierarchy_headings:
+            label = HierarchyHeadingLabel(
+                heading.question.local_label, metrics.appearance, COMPACT_TRACKER_SCALE
+            )
+            label.setObjectName(f"compactHierarchyHeading-{heading.question.id}")
+            label.setToolTip(heading.visible_label)
+            first, last = heading.start_column, heading.end_column
+            label.set_leaf_span(
+                self.question_cells[snapshot.columns[first].question.id],
+                self.question_cells[snapshot.columns[last].question.id],
+            )
+            grid.addWidget(label, row + heading.depth, first, 1, last - first + 1)
+
         self._scroll.setWidget(content)
-        if selected_question_id in self.question_cells:
-            selected = self.question_cells[selected_question_id]
-            self._scroll.ensureWidgetVisible(selected, 12, 12)
+        self.show()
+        self._fit_strip()
+        bar = self._scroll.horizontalScrollBar()
+        bar.setValue(min(previous, bar.maximum()))
+        self.reveal(selected_question_id)
+
+    def reveal(self, question_id: str | None) -> None:
+        self._selected_id = question_id
+        if question_id in self.question_cells:
+            self._scroll.ensureWidgetVisible(self.question_cells[question_id], 12, 0)
+
+    def _fit_strip(self) -> None:
+        content = self._scroll.widget()
+        if content is None:
+            return
+        size = content.minimumSizeHint()
+        extra = self._scroll.horizontalScrollBar().sizeHint().height() if size.width() > self.width() else 0
+        self._scroll.setFixedHeight(size.height() + extra)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._fit_strip()
+        self.reveal(self._selected_id)
 
 
 class CompactTrackerWidget(QWidget):
@@ -217,44 +214,68 @@ class CompactTrackerWidget(QWidget):
         undo_stack.canRedoChanged.connect(self.redo_button.setEnabled)
         undo_stack.indexChanged.connect(self._undo_stack_changed)
 
-        header = QHBoxLayout()
-        header.addWidget(QLabel("Active tracker:"))
-        header.addWidget(self.active_selector, 1)
-        header.addWidget(self.position_label)
-        header.addWidget(self.progress_label)
-        header.addWidget(self.undo_button)
-        header.addWidget(self.redo_button)
+        self.active_selector.setAccessibleName("Active question set")
+        self.active_selector.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.active_selector.setMinimumWidth(94)
+        self.position_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.position_label.setMaximumWidth(90)
+        self.position_label.setStyleSheet("font-weight: 600;")
+        self.progress_label.setStyleSheet("color: palette(placeholder-text);")
+        # Edit menu and keyboard shortcuts own undo and redo in the main window.
+        for button in (self.undo_button, self.redo_button):
+            button.setParent(self)
+            button.hide()
 
-        controls = QHBoxLayout()
+        header = QHBoxLayout()
+        header.setSpacing(6)
+        self.header = header
+        context = QHBoxLayout()
+        context.addWidget(self.active_selector, 1)
+        context.addWidget(self.progress_label)
+        context.addWidget(self.position_label)
+        header.addLayout(context, 1)
+        actions = QHBoxLayout()
+        header.addLayout(actions)
         for shortcut, status in STATUS_SHORTCUTS.items():
             style = ATTEMPT_STYLES[status]
-            button = QPushButton(f"{shortcut}  {style.label}")
+            button = QPushButton(shortcut)
             button.setObjectName(f"compactMark{status.value.title().replace('_', '')}Button")
+            button.setAccessibleName(style.label)
+            button.setToolTip(f"{style.label} ({shortcut})")
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+            button.setFixedSize(26, 26)
             button.setStyleSheet(
-                f"background: {style.colour}; color: {style.text_colour}; "
-                "font-weight: bold; padding: 4px;"
+                f"QPushButton {{ background: {style.colour}; color: {style.text_colour}; "
+                "font-weight: 600; padding: 0; border: 1px solid transparent; border-radius: 4px; }"
+                "QPushButton:hover, QPushButton:focus { border-color: palette(window-text); }"
             )
             button.clicked.connect(
                 lambda checked=False, selected_status=status: self.mark_selected(
                     selected_status, advance=True
                 )
             )
-            controls.addWidget(button)
+            actions.addWidget(button)
             self.status_buttons[status] = button
-        controls.addStretch()
         self.bookmark_button = BookmarkButton()
         self.bookmark_button.setObjectName("compactBookmarkButton")
         self.bookmark_button.clicked.connect(self._toggle_bookmark)
         self.note_button = QPushButton("Note")
         self.note_button.setObjectName("compactNoteButton")
         self.note_button.clicked.connect(self._edit_question_note)
-        controls.addWidget(self.bookmark_button)
-        controls.addWidget(self.note_button)
+        self.history_button = QPushButton("History")
+        self.history_button.setObjectName("compactHistoryButton")
+        self.history_button.setToolTip("View, edit or delete attempts for the selected question")
+        self.history_button.clicked.connect(
+            lambda: self._open_question_attempts(self.selected_question_id)
+            if self.selected_question_id is not None else None
+        )
+        actions.addWidget(self.bookmark_button)
+        actions.addWidget(self.note_button)
+        actions.addWidget(self.history_button)
 
         self.strip = CompactQuestionStrip()
         self.strip.setObjectName("compactQuestionStrip")
-        # Keep the PDFs dominant; longer topic/attempt content remains scrollable.
-        self.strip.setMaximumHeight(160)
+        self.strip.hide()
         self.strip.question_selected.connect(self.select_question)
         self.strip.attempt_requested.connect(self._attempt_requested)
         self.strip.details_requested.connect(self._open_question_attempts)
@@ -262,11 +283,9 @@ class CompactTrackerWidget(QWidget):
         layout = QVBoxLayout(self)
         layout.setSizeConstraint(QLayout.SizeConstraint.SetNoConstraint)
         compact_layout(layout, margin=CONTROL_SPACING)
-        compact_layout(header)
-        compact_layout(controls)
         layout.addLayout(header)
-        layout.addLayout(controls)
         layout.addWidget(self.strip)
+        self._history_open = False
 
         self._populate_active_selector()
         install_bookmark_menu(self.bookmark_button, service, undo_stack,
@@ -321,6 +340,7 @@ class CompactTrackerWidget(QWidget):
         self.refresh()
 
     def refresh(self) -> None:
+        self.active_selector.setToolTip(self.active_selector.currentText())
         if self.active_question_set_id is None:
             self.snapshot = None
             self.selected_question_id = None
@@ -345,8 +365,9 @@ class CompactTrackerWidget(QWidget):
         elif progress.complete:
             progress_text = "Complete"
         else:
-            progress_text = f"{self.snapshot.attempted_count}/{len(self.snapshot.columns)} attempted"
+            progress_text = f"{self.snapshot.attempted_count} / {len(self.snapshot.columns)}"
         self.progress_label.setText(progress_text)
+        self.progress_label.setToolTip(f"{self.snapshot.attempted_count} of {len(self.snapshot.columns)} attempted")
         self._set_tracking_enabled(self.selected_question_id is not None)
 
     def select_question(self, question_id: str) -> None:
@@ -355,6 +376,7 @@ class CompactTrackerWidget(QWidget):
         self.selected_question_id = question_id
         for cell_id, cell in self.strip.question_cells.items():
             cell.set_selected(cell_id == question_id)
+        self.strip.reveal(question_id)
         self._update_selected_state()
         self.setFocus(Qt.FocusReason.OtherFocusReason)
 
@@ -414,9 +436,8 @@ class CompactTrackerWidget(QWidget):
             if column.question.id == self.selected_question_id
         )
         column = columns[index]
-        self.position_label.setText(
-            f"{index + 1}/{len(columns)} — {column.visible_label}"
-        )
+        self.position_label.setText(column.visible_label)
+        self.position_label.setToolTip(f"Question {index + 1} of {len(columns)} · {column.visible_label}")
         self.bookmark_button.refresh_state()
         self.note_button.setText("Note ●" if column.question.note else "Note")
         self.note_button.setToolTip(
@@ -424,12 +445,29 @@ class CompactTrackerWidget(QWidget):
         )
 
     def _set_tracking_enabled(self, enabled: bool) -> None:
-        for button in self.status_buttons.values():
+        for button in (*self.status_buttons.values(), self.bookmark_button, self.note_button, self.history_button):
             button.setEnabled(enabled)
-        self.bookmark_button.setEnabled(enabled)
-        self.note_button.setEnabled(enabled)
+            button.setVisible(enabled)
+        self._fit_header()
         self.undo_button.setEnabled(self.undo_stack.canUndo())
         self.redo_button.setEnabled(self.undo_stack.canRedo())
+
+    def _fit_header(self) -> None:
+        selected = self.selected_question_id is not None
+        actions = self.note_button.sizeHint().width() + self.history_button.sizeHint().width()
+        narrow = self.width() < 450 + actions
+        self.header.setDirection(
+            QHBoxLayout.Direction.TopToBottom if narrow else QHBoxLayout.Direction.LeftToRight
+        )
+        self.bookmark_button.set_compact(
+            self.width() < actions + self.bookmark_button.fontMetrics().horizontalAdvance("★ Other bookmarks") + 193
+        )
+        self.progress_label.setVisible(selected and (narrow or self.width() >= 660))
+        self.position_label.setVisible(selected)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._fit_header()
 
     def _toggle_bookmark(self) -> None:
         if self.selected_question_id is None:
@@ -482,8 +520,14 @@ class CompactTrackerWidget(QWidget):
             column.visible_label,
             self,
         )
-        editor.exec()
-        self.refresh()
+        self._history_open = True
+        try:
+            editor.exec()
+        finally:
+            self._history_open = False
+            editor.deleteLater()
+            # Wait for a double-click on the originating cell to return.
+            QTimer.singleShot(0, self, self.refresh)
 
     def _route_shortcut(self, action: Callable[[], None]) -> None:
         if text_entry_has_focus():
@@ -492,11 +536,14 @@ class CompactTrackerWidget(QWidget):
 
     def _undo_stack_changed(self, index: int) -> None:
         del index
-        self.refresh()
+        # An externally owned QUndoStack also emits indexChanged when its
+        # destructor clears it. Its C++ methods are unavailable by then.
+        if not self._history_open and isValid(self.undo_stack):
+            self.refresh()
 
 
 class MarkingWorkspace(QWidget):
-    """Two independent PDF panes with one compact active question tracker."""
+    """Single PDF viewer with an optional comparison and a shared tracker."""
 
     def __init__(
         self,
@@ -524,22 +571,52 @@ class MarkingWorkspace(QWidget):
         except LibraryError as error:
             QMessageBox.warning(self, "Refresh Library", str(error))
 
-        back_button = QPushButton("Back to Home")
-        back_button.setObjectName("markingBackButton")
-        back_button.setEnabled(on_back is not None)
+        self.back_button = QPushButton("Back to Home")
+        self.back_button.setObjectName("markingBackButton")
+        self.back_button.setVisible(on_back is not None)
         if on_back is not None:
-            back_button.clicked.connect(on_back)
-        heading = QLabel("Marking")
-        heading.setStyleSheet("font-size: 20px; font-weight: bold;")
-        self.tracker_toggle_button = QPushButton("Hide tracker")
+            self.back_button.clicked.connect(on_back)
+
+        self.tracker_toggle_button = QToolButton()
         self.tracker_toggle_button.setObjectName("toggleCompactTrackerButton")
+        self.tracker_toggle_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.tracker_toggle_button.setAutoRaise(True)
         self.tracker_toggle_button.setCheckable(True)
         self.tracker_toggle_button.setChecked(True)
-        header = QHBoxLayout()
-        header.addWidget(back_button)
-        header.addWidget(heading)
-        header.addStretch()
-        header.addWidget(self.tracker_toggle_button)
+        self.side_by_side_button = QCheckBox("Side by side")
+        self.side_by_side_button.setObjectName("sideBySideButton")
+        self.side_by_side_button.setToolTip("Compare two PDFs and drag the divider to resize them")
+        self.sync_button = QCheckBox("Sync scrolling")
+        self.sync_button.setObjectName("syncPdfScrolling")
+        self.sync_button.setToolTip("Link vertical scroll positions by percentage through each document")
+        self.sync_button.hide()
+        self._syncing = False
+        self._split_sizes = [600, 600]
+        self._pending_reference: str | None = None
+
+        # Keep the controls in reach even when the tracker is collapsed.
+        bar = QFrame()
+        bar.setObjectName("markingWorkspaceControls")
+        bar.setStyleSheet("""
+            QFrame#markingWorkspaceControls {
+                border: none; border-top: 1px solid palette(mid); background: palette(button);
+            }
+            #toggleCompactTrackerButton { padding: 3px 6px; border: none; border-radius: 4px; }
+            #toggleCompactTrackerButton:hover { background: palette(highlight); }
+        """)
+        controls = QHBoxLayout(bar)
+        self.workspace_controls = controls
+        controls.setContentsMargins(8, 3, 14, 3)
+        controls.setSpacing(16)
+        left = QHBoxLayout()
+        left.addWidget(self.tracker_toggle_button)
+        left.addWidget(self.back_button)
+        left.addStretch()
+        right = QHBoxLayout()
+        right.addWidget(self.sync_button)
+        right.addWidget(self.side_by_side_button)
+        controls.addLayout(left, 1)
+        controls.addLayout(right)
 
         self.left_pane = PdfPane(library_service, "left")
         self.right_pane = PdfPane(library_service, "right")
@@ -547,20 +624,33 @@ class MarkingWorkspace(QWidget):
         self.document_splitter.setObjectName("markingDocumentSplitter")
         self.document_splitter.addWidget(self.left_pane)
         self.document_splitter.addWidget(self.right_pane)
-        self.document_splitter.setSizes((600, 600))
         self.document_splitter.setChildrenCollapsible(False)
+        self.document_splitter.setHandleWidth(6)
+        self.document_splitter.setStyleSheet(
+            "QSplitter::handle { background: palette(mid); }"
+            "QSplitter::handle:hover { background: palette(placeholder-text); }"
+        )
         self.document_splitter.setMinimumWidth(0)
         self.document_splitter.setSizePolicy(
             QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding
         )
+        self.right_pane.hide()
+        self.right_pane.set_comparison_mode(True)
         self.active_pdf_pane = self.left_pane
-        self.left_pane.interaction_occurred.connect(
-            lambda: self._set_active_pdf_pane(self.left_pane)
-        )
-        self.right_pane.interaction_occurred.connect(
-            lambda: self._set_active_pdf_pane(self.right_pane)
-        )
         self._set_active_pdf_pane(self.left_pane)
+        for pane in (self.left_pane, self.right_pane):
+            pane.interaction_occurred.connect(lambda p=pane: self._set_active_pdf_pane(p))
+            pane.pdf_view.verticalScrollBar().valueChanged.connect(
+                lambda value, p=pane: self._sync_scroll(p)
+            )
+            pane.document.statusChanged.connect(self._update_sync_control)
+            pane.mode_changed.connect(self._update_sync_control)
+        self.left_pane.mode_changed.connect(self._primary_changed)
+        self.side_by_side_button.toggled.connect(self._set_side_by_side)
+        self.sync_button.toggled.connect(self._sync_toggled)
+        self.find_shortcut = QShortcut(QKeySequence("Ctrl+F"), self)
+        self.find_shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        self.find_shortcut.activated.connect(lambda: self.active_pdf_pane.show_find())
 
         self.compact_tracker = CompactTrackerWidget(
             service, library_service, undo_stack
@@ -577,12 +667,12 @@ class MarkingWorkspace(QWidget):
 
         layout = QVBoxLayout(self)
         layout.setSizeConstraint(QLayout.SizeConstraint.SetNoConstraint)
-        compact_layout(layout, margin=PAGE_MARGIN)
-        layout.setSpacing(SECTION_SPACING)
-        compact_layout(header)
-        layout.addLayout(header)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
         layout.addWidget(self.document_splitter, 1)
+        layout.addWidget(bar)
         layout.addWidget(self.compact_tracker)
+        self._tracker_visibility_changed(True)
 
         if initial_question_set_id is not None:
             self._load_question_set_context(
@@ -612,21 +702,12 @@ class MarkingWorkspace(QWidget):
         main_files = self.library_service.files_for_question_set(
             question_set_id, FileRole.MAIN
         )
-        reference_files = self.library_service.files_for_question_set(
-            question_set_id, FileRole.REFERENCE
-        )
         self.left_pane.refresh_browser(
             focus_module=module,
             highlighted_file_ids=(file.id for file in main_files),
         )
-        self.right_pane.refresh_browser(
-            focus_module=module,
-            highlighted_file_ids=(file.id for file in reference_files),
-        )
         if len(main_files) == 1:
             self.left_pane.open_managed_file(main_files[0].id)
-        if len(reference_files) == 1:
-            self.right_pane.open_managed_file(reference_files[0].id)
 
     def _load_file_context(self, file_id: str) -> None:
         managed_file = self.library_service.get_file(file_id)
@@ -637,17 +718,105 @@ class MarkingWorkspace(QWidget):
         self.left_pane.refresh_browser(
             focus_module=module, highlighted_file_ids=(file_id,)
         )
+        self.left_pane.open_managed_file(file_id)
+
+    @property
+    def side_by_side(self) -> bool:
+        return self.side_by_side_button.isChecked()
+
+    @property
+    def document_ids(self) -> tuple[str | None, str | None]:
+        return self.left_pane.current_file_id, self.right_pane.current_file_id or self._pending_reference
+
+    def restore_documents(self, documents, *, side_by_side: bool = False) -> None:
+        """Resume the primary PDF now, deferring the second until it is visible."""
+        available = {f.id for f in self.library_service.list_files() if f.availability is FileAvailability.PRESENT}
+        left, right = (file_id if file_id in available else None for file_id in documents)
+        # Older versions opened standalone solutions in the right pane.
+        if not left and right and not side_by_side and self.left_pane.current_file_id is None:
+            left, right = right, None
+        if left and left != self.left_pane.current_file_id:
+            self.left_pane.open_managed_file(left)
+        self._pending_reference = right
+        self.side_by_side_button.setChecked(side_by_side)
+
+    def _primary_changed(self, mode: str) -> None:
+        # A different primary PDF opened in single view should not inherit
+        # a hidden comparison from the previous sheet. Leave visible panes
+        # independent while the user is comparing documents.
+        if not self.side_by_side:
+            self._pending_reference = None
+            if self.right_pane.current_file_id is not None:
+                self.right_pane.show_files()
+
+    def _choose_reference(self) -> None:
+        if self.right_pane.current_file_id is not None:
+            return
+        if self._pending_reference:
+            self.right_pane.open_managed_file(self._pending_reference)
+            self._pending_reference = None
+            return
+        file_id = self.left_pane.current_file_id
+        sets = self.library_service.question_sets_for_file(file_id, FileRole.MAIN) if file_id else ()
+        if len(sets) != 1:
+            self.right_pane.refresh_browser(highlighted_file_ids=())
+            return
+        sheet_id = sets[0].id
+        references = self.library_service.files_for_question_set(sheet_id, FileRole.REFERENCE)
         self.right_pane.refresh_browser(
-            focus_module=module, highlighted_file_ids=(file_id,)
+            focus_module=self.library_service.module_for_question_set(sheet_id),
+            highlighted_file_ids=(file.id for file in references),
         )
-        target = (
-            self.right_pane
-            if managed_file.document_type is DocumentType.SOLUTION
-            else self.left_pane
+        if len(references) == 1:
+            self.right_pane.open_managed_file(references[0].id)
+
+    def _set_side_by_side(self, enabled: bool) -> None:
+        if enabled:
+            self.right_pane.show()
+            self.document_splitter.setSizes(self._split_sizes)
+            self._choose_reference()
+        else:
+            sizes = self.document_splitter.sizes()
+            if all(sizes):
+                self._split_sizes = sizes
+            self.right_pane.hide()
+            self._set_active_pdf_pane(self.left_pane)
+        self.left_pane.set_comparison_mode(enabled)
+        self.sync_button.setVisible(enabled)
+        self._update_sync_control()
+
+    def _update_sync_control(self, *_args) -> None:
+        ready = self.side_by_side and all(
+            pane.mode == "pdf" and pane.document.status() == QPdfDocument.Status.Ready
+            for pane in (self.left_pane, self.right_pane)
         )
-        target.open_managed_file(file_id)
+        self.sync_button.setEnabled(ready)
+        if not ready:
+            self.sync_button.setChecked(False)
+
+    def _sync_toggled(self, enabled: bool) -> None:
+        if enabled:
+            self._sync_scroll(self.active_pdf_pane)
+
+    def _sync_scroll(self, source: PdfPane) -> None:
+        if self._syncing or not self.sync_button.isChecked() or not self.side_by_side:
+            return
+        target = self.right_pane if source is self.left_pane else self.left_pane
+        origin = source.pdf_view.verticalScrollBar()
+        destination = target.pdf_view.verticalScrollBar()
+        if not origin.maximum() or not destination.maximum():
+            return
+        # Keep page navigation signals intact on the destination, but do
+        # not echo its rounded position back into the source scrollbar.
+        self._syncing = True
+        try:
+            destination.setValue(round(origin.value() * destination.maximum() / origin.maximum()))
+        finally:
+            self._syncing = False
 
     def _set_active_pdf_pane(self, pane: PdfPane) -> None:
+        if pane is self.right_pane and not self.side_by_side:
+            return
         self.active_pdf_pane = pane
         self.left_pane.set_active(pane is self.left_pane)
         self.right_pane.set_active(pane is self.right_pane)
@@ -660,8 +829,21 @@ class MarkingWorkspace(QWidget):
         elif offset > 0:
             self.active_pdf_pane.next_page()
 
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        needed = (self.tracker_toggle_button.sizeHint().width() + self.side_by_side_button.sizeHint().width()
+                  + self.sync_button.sizeHint().width() + 72)
+        if not self.back_button.isHidden():
+            needed += self.back_button.sizeHint().width()
+        wrap = self.width() < needed
+        self.workspace_controls.setSpacing(3 if wrap else 16)
+        self.workspace_controls.setDirection(
+            QHBoxLayout.Direction.TopToBottom if wrap else QHBoxLayout.Direction.LeftToRight
+        )
+
     def _tracker_visibility_changed(self, visible: bool) -> None:
         self.compact_tracker.setVisible(visible)
+        self.tracker_toggle_button.setArrowType(Qt.ArrowType.DownArrow if visible else Qt.ArrowType.UpArrow)
         self.tracker_toggle_button.setText(
             "Hide tracker" if visible else "Show tracker"
         )

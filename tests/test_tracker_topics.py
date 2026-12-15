@@ -46,7 +46,7 @@ def test_topic_rows_and_spans_stay_aligned_across_zoom(
         content = screen.tracker_scroll.widget()
         grid = content.layout()
         assert len(content.findChildren(tracker.TopicBandLabel)) == 3
-        label_band_row = 1
+        label_band_row = 2
         for span in before.topic_spans:
             band = content.findChild(
                 tracker.TopicBandLabel,
@@ -59,17 +59,17 @@ def test_topic_rows_and_spans_stay_aligned_across_zoom(
             )
             assert band.topic_colour.name() == span.topic.colour.lower()
             assert band.toolTip() == band.text() == span.topic.title
-            assert band.height() == round(tracker.TRACKER_METRICS.topic_row_height * zoom / 100)
-            assert band.font().pixelSize() == round(tracker.TRACKER_METRICS.topic_text_size * zoom / 100)
+            assert band.height() == max(band.fontMetrics().height() + 3, round(tracker.TRACKER_METRICS.topic_row_height * zoom / 100))
+            assert band.font().pixelSize() == round(tracker.TRACKER_METRICS.topic_text_size * zoom / tracker.DEFAULT_ZOOM_PERCENT)
             assert band.sizePolicy().horizontalPolicy() == QSizePolicy.Policy.Ignored
         for span in before.hierarchy_headings:
             heading = screen.hierarchy_headings[span.question.id]
             assert grid.getItemPosition(grid.indexOf(heading)) == (
-                2 + span.depth, span.start_column, 1, span.end_column - span.start_column + 1,
+                3 + span.depth, span.start_column, 1, span.end_column - span.start_column + 1,
             )
         cells = [screen.question_cells[leaf.id] for leaf in leaves]
         for index, cell in enumerate(cells):
-            assert grid.getItemPosition(grid.indexOf(cell)) == (4, index, 1, 1)
+            assert grid.getItemPosition(grid.indexOf(cell)) == (5, index, 1, 1)
         assert len({cell.attempt_stack.mapTo(content, QPoint()).y() for cell in cells}) == 1
         assert build_tracker_snapshot(tracking_service, question_set.id) == before
         assert tracking_service.list_topics(question_set.id) == saved_topics

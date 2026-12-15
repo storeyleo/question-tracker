@@ -19,10 +19,19 @@ from question_tracker.persistence.bookmark_repository import BookmarkRepository
 
 class ReviewFilter(str, Enum):
     REATTEMPT = "All reattempt-needed"
+    ALL = "All questions"
+    CORRECT = "Correct"
     PARTIAL = "Partial"
     INCORRECT = "Incorrect"
     NO_START = "No Start"
+    UNATTEMPTED = "Unattempted"
     BOOKMARKED = "Bookmarked"
+
+
+class ReviewOrder(str, Enum):
+    SHEET = "Sheet order"
+    STATUS = "By status"
+    RECENT = "Most recent"
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,20 +81,42 @@ class ModuleProgressSummary:
     needs_setup: int
     items: tuple[ReviewItem, ...]
 
-    def review_items(self, filter: ReviewFilter | str = ReviewFilter.REATTEMPT) -> tuple[ReviewItem, ...]:
-        if isinstance(filter, str) and filter.startswith("bookmark:"):
-            type_id = filter.removeprefix("bookmark:")
-            return tuple(item for item in self.items if type_id in item.bookmark_type_ids)
-        filter = ReviewFilter(filter)  # Qt may return str-enum item data as plain text.
+    def review_items(
+        self,
+        filter: ReviewFilter | str = ReviewFilter.REATTEMPT,
+        *,
+        question_set_id: str | None = None,
+        order: ReviewOrder | str = ReviewOrder.SHEET,
+    ) -> tuple[ReviewItem, ...]:
+        # Qt can return str-enum item data as plain text.
+        bookmark = filter.removeprefix("bookmark:") if filter.startswith("bookmark:") else None
+        if bookmark is None:
+            filter = ReviewFilter(filter)
+
         def matches(item: ReviewItem) -> bool:
+            if question_set_id is not None and item.question_set.id != question_set_id:
+                return False
+            if bookmark is not None:
+                return bookmark in item.bookmark_type_ids
+            if filter is ReviewFilter.ALL:
+                return True
             if filter is ReviewFilter.BOOKMARKED:
                 return item.question.bookmarked
             if item.latest is None:
-                return False
+                return filter is ReviewFilter.UNATTEMPTED
             if filter is ReviewFilter.REATTEMPT:
                 return item.latest.status in (AttemptStatus.PARTIAL, AttemptStatus.INCORRECT, AttemptStatus.NO_START)
             return item.latest.status.value == filter.name.lower()
-        return tuple(item for item in self.items if matches(item))
+
+        items = [item for item in self.items if matches(item)]
+        # Stable sorts keep the sheet and question order within ties.
+        if order == ReviewOrder.STATUS:
+            priority = (AttemptStatus.NO_START, AttemptStatus.INCORRECT, AttemptStatus.PARTIAL, AttemptStatus.CORRECT)
+            items.sort(key=lambda item: priority.index(item.latest.status) if item.latest else len(priority))
+        elif order == ReviewOrder.RECENT:
+            items.sort(key=lambda item: (item.latest is not None, item.latest.timestamp if item.latest else None),
+                       reverse=True)
+        return tuple(items)
 
 
 def _counts(items: tuple[ReviewItem, ...]) -> ProgressCounts:

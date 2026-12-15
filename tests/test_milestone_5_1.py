@@ -6,7 +6,7 @@ import pytest
 from PySide6.QtCore import QPointF, Qt
 from PySide6.QtGui import QDrag, QUndoStack
 from PySide6.QtWidgets import (
-    QInputDialog, QLabel, QLineEdit, QPlainTextEdit, QSpinBox,
+    QInputDialog, QPushButton, QLabel, QLineEdit, QPlainTextEdit, QSpinBox,
 )
 
 from question_tracker.application.library_service import LibraryService
@@ -137,6 +137,7 @@ def test_order_migration_upgrades_v1_without_losing_tracking_data(tmp_path):
 
 def test_drag_rejects_other_categories_and_modules(screen, module_sheets):
     sheets, _ = module_sheets
+    screen.show_sheet_browser()
     tree = screen.navigation_tree
     items = {item.data(0, Qt.ItemDataRole.UserRole): item for item in tree.findItems(
         "*", Qt.MatchFlag.MatchWildcard | Qt.MatchFlag.MatchRecursive
@@ -165,6 +166,7 @@ def test_drag_drop_handler_persists_same_category_order(
     screen, module_sheets, library_service, monkeypatch,
 ):
     sheets, _ = module_sheets
+    screen.show_sheet_browser()
     tree = screen.navigation_tree
     items = {item.data(0, Qt.ItemDataRole.UserRole): item for item in tree.findItems(
         "*", Qt.MatchFlag.MatchWildcard | Qt.MatchFlag.MatchRecursive
@@ -258,11 +260,11 @@ def test_text_and_numeric_input_keeps_shortcuts(screen, qtbot, tracking_service,
 
 def test_module_selection_keeps_other_sheets_visible_and_default_zoom(screen, module_sheets):
     sheets, _ = module_sheets
-    headings = [screen.findChild(QLabel, f"questionSetHeading-{s.id}") for s in sheets]
+    headings = [screen.findChild(QPushButton, f"questionSetHeading-{s.id}") for s in sheets]
     assert all(headings)
     screen.load_question_set(sheets[2].id)
     assert screen.current_question_set_id == sheets[2].id
-    assert all(screen.findChild(QLabel, f"questionSetHeading-{s.id}") is h
+    assert all(screen.findChild(QPushButton, f"questionSetHeading-{s.id}") is h
                for s, h in zip(sheets, headings))
     assert screen.zoom_percent == 60
     assert screen.zoom_label.text() == "60%"

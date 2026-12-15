@@ -356,8 +356,61 @@ def test_pdf_toolbar_scrolls_horizontally_without_imposing_pane_width(
     assert pane.pdf_view.zoomMode() == QPdfView.ZoomMode.FitToWidth
 
     # Controls at the end of a narrow toolbar remain reachable by scrolling.
+    pane.show_find()
     pane.search_edit.setText("example")
     pane.toolbar_scroll.ensureWidgetVisible(pane.clear_search_button)
     qtbot.mouseClick(pane.clear_search_button, Qt.MouseButton.LeftButton)
     assert pane.search_edit.text() == ""
     assert pane.pdf_view.zoomMode() == QPdfView.ZoomMode.FitToWidth
+
+
+def test_compact_toolbar_fit_and_keyboard_find(
+    qtbot, library_service, application_paths, pdf_factory
+):
+    _, files = _managed_pdf_files(library_service, application_paths, pdf_factory)
+    pane = PdfPane(library_service, "left")
+    qtbot.addWidget(pane)
+    pane.resize(510, 580)
+    pane.show()
+    pane.activateWindow()
+    pane.open_managed_file(files["Sheet.pdf"].id)
+    _wait_ready(qtbot, pane)
+    qtbot.waitUntil(lambda: pane.fit_width_button.isHidden())
+    assert pane.fit_page_action.isVisible()
+    assert pane.fit_width_action.isVisible()
+    assert pane.rotate_action.isVisible()
+    assert pane.find_button.isVisible()
+    assert not pane.search_edit.isVisible()
+    pane.fit_width_action.trigger()
+    assert pane.pdf_view.zoomMode() == QPdfView.ZoomMode.FitToWidth
+    pane.reset_zoom_button.click()
+    assert pane.pdf_view.zoomMode() == QPdfView.ZoomMode.Custom
+    assert pane.reset_zoom_button.text() == "100%"
+
+    height = pane.toolbar_scroll.height()
+    pane.find_button.click()
+    qtbot.waitUntil(pane.search_edit.hasFocus)
+    assert pane.toolbar_scroll.height() > height
+    qtbot.keyClicks(pane.search_edit, "needle")
+    qtbot.waitUntil(lambda: pane.search_model.count() == 1)
+    assert pane.search_result_label.text() == "1 result"
+    qtbot.keyClick(pane.search_edit, Qt.Key.Key_Return)
+    assert pane.pdf_view.currentSearchResultIndex() == 0
+    pane.show_find()
+    assert pane.search_edit.selectedText() == "needle"
+    qtbot.keyClick(pane.search_edit, Qt.Key.Key_Escape)
+    qtbot.waitUntil(lambda: not pane.search_edit.isVisible())
+    assert pane.search_edit.text() == ""
+    qtbot.waitUntil(lambda: pane.toolbar_scroll.height() == height)
+
+    pane.resize(1150, 580)
+    qtbot.waitUntil(pane.fit_width_button.isVisible)
+    assert not pane.fit_width_action.isVisible()
+    qtbot.waitUntil(lambda: pane.file_title_label.text() == "Sheet.pdf")
+    pane.show_find()
+    pane.search_edit.setText("needle")
+    pane.open_managed_file(files["Other.pdf"].id)
+    _wait_ready(qtbot, pane)
+    assert not pane.search_edit.isVisible()
+    assert pane.search_edit.text() == ""
+    assert not pane.find_button.isChecked()

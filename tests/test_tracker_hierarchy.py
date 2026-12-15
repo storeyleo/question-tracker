@@ -79,6 +79,8 @@ def test_mixed_hierarchy_spans_order_and_topics(mixed_tracker):
 
 def test_hierarchy_geometry_tracks_columns_at_each_zoom(mixed_tracker, qapp):
     screen, questions, leaf_order, _ = mixed_tracker
+    # Keep this geometry test on one row even at 160% zoom.
+    screen.resize(1500, 600)
     original_snapshot = screen.module_snapshot.question_sets[0]
     original_topics = original_snapshot.topic_spans
     original_headings = original_snapshot.hierarchy_headings

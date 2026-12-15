@@ -120,12 +120,14 @@ def test_tracker_consumes_settings_and_shared_cells_keep_defaults(
     assert grid.horizontalSpacing() == round(appearance.horizontal_question_spacing * scale)
     cell = screen.question_cells[question.id]
     buttons = [cell.findChild(QPushButton, f"attemptButton-{item.id}") for item in attempts]
-    assert buttons[0].width() == buttons[0].height() == scaled(appearance.question_box_size)
+    assert buttons[1].width() == buttons[1].height() == scaled(appearance.question_box_size)
     assert buttons[0].x() == buttons[1].x() == scaled(4)
-    assert buttons[0].y() == scaled(4)
-    assert buttons[1].y() == scaled(4 + appearance.attempt_stack_offset)
+    assert buttons[1].y() == scaled(4)
+    assert buttons[0].width() == buttons[1].width()
+    assert buttons[0].height() == scaled(appearance.attempt_stack_offset)
+    assert buttons[0].y() > buttons[1].geometry().bottom()
     heading = screen.hierarchy_headings[question.id]
-    assert heading.font().pixelSize() == scaled(appearance.hierarchy_heading_text_size)
+    assert heading.font().pixelSize() == appearance.hierarchy_heading_text_size
     assert heading.line_thickness == scaled(appearance.hierarchy_line_thickness)
 
     # Marking constructs these shared cells without an appearance argument.
@@ -154,9 +156,9 @@ def test_main_selection_is_independent_of_status(qtbot, tracking_service, status
     assert button.width() == button.height()
     if status is None:
         assert button.objectName() == f"unattemptedButton-{question.id}"
-        assert "palette(base)" in button.styleSheet()
-        assert "palette(text)" in button.styleSheet()
-        assert button.toolTip() == "Unattempted"
+        assert "background: transparent" in button.styleSheet()
+        assert "border: 1px solid #" in button.styleSheet()
+        assert "Unattempted" in button.toolTip()
     else:
         assert ATTEMPT_STYLES[status].colour in button.styleSheet()
     original_style = button.styleSheet()
@@ -191,18 +193,21 @@ def test_main_history_is_bounded_scaled_and_preserved(qtbot, qapp, tracking_serv
         main.attempt_stack.findChild(QPushButton, f"attemptButton-{item.attempt.id}")
         for item in column.attempts
     ]
-    assert len(main.attempt_stack.findChildren(QPushButton)) == len(before)
-    assert all(button is not None for button in buttons)
-    assert main.attempt_stack.height() == round((50 + 8 + 4 * 6) * scale)
+    assert len(main.attempt_stack.findChildren(QPushButton)) == 4
+    assert all(button is None for button in buttons[:-4])
     assert compact.attempt_stack.height() == round((50 + 8 + 11 * 6) * scale)
-    assert all(button.width() == button.height() == round(50 * scale) for button in buttons)
-    assert buttons[0].x() == buttons[-1].x() == round(4 * scale)
-    assert buttons[0].y() == round(4 * scale)
-    assert buttons[-1].y() == round((4 + 4 * 6) * scale)
-    overlap = buttons[0].geometry().intersected(buttons[-1].geometry())
-    assert not overlap.isEmpty()
-    assert main.attempt_stack.childAt(overlap.center()) is buttons[-1]
-    assert all("Attempt" in button.toolTip() for button in buttons)
+    latest, *strips = reversed(buttons[-4:])
+    assert latest.width() == latest.height() == round(50 * scale)
+    assert latest.y() == round(4 * scale)
+    previous = latest
+    for strip in strips:
+        assert strip.width() == latest.width()
+        assert strip.height() == round(6 * scale)
+        assert strip.x() == latest.x()
+        assert strip.y() > previous.geometry().bottom()
+        assert strip.geometry().bottom() < main.attempt_stack.height()
+        previous = strip
+    assert all("Attempt" in button.toolTip() for button in buttons[-4:])
     main.set_selected(True)
     compact.set_selected(True)
     assert main.is_selected and compact.is_selected

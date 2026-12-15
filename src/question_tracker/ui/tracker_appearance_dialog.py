@@ -2,8 +2,9 @@
 
 from PySide6.QtCore import QSettings, Signal
 from PySide6.QtGui import QColor
-from PySide6.QtWidgets import QColorDialog, QDialog, QDialogButtonBox, QFormLayout, QLabel, QPushButton, QSpinBox, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QColorDialog, QDialog, QDialogButtonBox, QPushButton, QSpinBox, QWidget
 
+from question_tracker.ui.dialogs import dialog_layout, divider, form_layout, heading, hint, primary, swatch
 from question_tracker.application.tracker_appearance import (
     DEFAULT_APPEARANCE,
     TrackerAppearance,
@@ -21,16 +22,25 @@ class TrackerAppearanceDialog(QDialog):
         self.setWindowTitle("Tracker Appearance")
         self._settings = settings
         self.controls: dict[str, QSpinBox] = {}
-        form = QFormLayout()
+        self.setMinimumWidth(440)
+        layout = dialog_layout(self, "Tracker appearance")
+        form = form_layout()
+        layout.addLayout(form)
         for name, label in (
             ("question_box_size", "Question box size"),
             ("horizontal_question_spacing", "Horizontal question spacing"),
-            ("attempt_stack_offset", "Attempt stack offset"),
+            ("attempt_stack_offset", "History strip thickness"),
             ("hierarchy_heading_text_size", "Hierarchy heading text size"),
             ("hierarchy_line_thickness", "Hierarchy line thickness"),
             ("label_text_size", "Label text size"),
         ):
+            if name == "question_box_size":
+                form.addRow(heading("Questions"))
+            elif name == "hierarchy_heading_text_size":
+                form.addRow(divider())
+                form.addRow(heading("Headings and labels"))
             control = QSpinBox()
+            control.setButtonSymbols(QSpinBox.ButtonSymbols.PlusMinus)
             control.setObjectName(name)
             control.setRange(*tracker_appearance_bounds(name))
             control.setSuffix(" px")
@@ -51,11 +61,9 @@ class TrackerAppearanceDialog(QDialog):
         self.buttons.button(QDialogButtonBox.StandardButton.RestoreDefaults).clicked.connect(
             lambda: self._populate(DEFAULT_APPEARANCE)
         )
-        layout = QVBoxLayout(self)
-        layout.addLayout(form)
-        hint = QLabel("Changes, including Reset to Defaults, take effect with Apply or OK.")
-        hint.setWordWrap(True)
-        layout.addWidget(hint)
+        primary(self.buttons.button(QDialogButtonBox.StandardButton.Ok))
+        layout.addWidget(divider())
+        layout.addWidget(hint("Apply saves changes, including any reset to defaults. OK saves and closes."))
         layout.addWidget(self.buttons)
         self._populate(load_tracker_appearance(settings))
 
@@ -81,8 +89,7 @@ class TrackerAppearanceDialog(QDialog):
     def _set_label_colour(self, colour: str) -> None:
         self.label_colour_button.setProperty("colour", colour)
         self.label_colour_button.setText(colour.upper())
-        foreground = "black" if QColor(colour).lightness() > 140 else "white"
-        self.label_colour_button.setStyleSheet(f"background: {colour}; color: {foreground};")
+        self.label_colour_button.setIcon(swatch(colour))
 
     def _choose_label_colour(self) -> None:
         colour = QColorDialog.getColor(

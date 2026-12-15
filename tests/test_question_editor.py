@@ -430,7 +430,7 @@ def test_home_refresh_rescans_manually_added_pdfs(
     pdf.parent.mkdir(parents=True)
     pdf.write_bytes(b"%PDF-1.4\n%%EOF\n")
 
-    qtbot.mouseClick(home.refresh_button, Qt.MouseButton.LeftButton)
+    home.refresh_action.trigger()
 
     assert home.question_set_list.count() == 1
     assert "New sheet" in home.question_set_list.item(0).text()

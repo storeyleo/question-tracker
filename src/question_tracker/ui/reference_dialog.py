@@ -1,12 +1,12 @@
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QComboBox, QDialog, QDialogButtonBox, QHBoxLayout, QLabel,
-    QListWidget, QListWidgetItem, QMessageBox, QPushButton, QVBoxLayout,
+    QComboBox, QDialog, QDialogButtonBox, QHBoxLayout,
+    QListWidget, QListWidgetItem, QMessageBox, QPushButton,
 )
 
 from question_tracker.application.library_service import LibraryError, LibraryService
 from question_tracker.domain.library import DocumentType, FileAvailability, FileRole
-from question_tracker.ui.layout_spacing import PAGE_MARGIN, compact_layout
+from question_tracker.ui.dialogs import dialog_layout, divider, heading, hint
 
 
 class ReferenceDialog(QDialog):
@@ -17,11 +17,15 @@ class ReferenceDialog(QDialog):
         self.service = service
         self.question_set_id = question_set_id
         self.setWindowTitle("Manage References")
-        self.resize(620, 360)
+        self.resize(650, 415)
         self.references = QListWidget()
         self.available = QComboBox()
-        self.add_button = QPushButton("Add reference")
-        self.remove_button = QPushButton("Remove association")
+        self.available.setAccessibleName("Available solutions")
+        self.available.setPlaceholderText("No solutions available")
+        self.available.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.available.currentTextChanged.connect(self.available.setToolTip)
+        self.add_button = QPushButton("Link solution")
+        self.remove_button = QPushButton("Unlink")
         self.up_button = QPushButton("Move up")
         self.down_button = QPushButton("Move down")
         self.add_button.clicked.connect(self._add)
@@ -38,18 +42,19 @@ class ReferenceDialog(QDialog):
         add_row.addWidget(self.add_button)
         close = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
         close.rejected.connect(self.accept)
-        layout = QVBoxLayout(self)
-        hint = QLabel("Changes are saved immediately. Removing an association keeps the PDF and tracking.")
-        hint.setWordWrap(True)
-        layout.addWidget(hint)
+        layout = dialog_layout(self, "Linked solutions",
+            "Changes save automatically. Unlinking a solution keeps its PDF and tracking data.")
+        self.no_links = hint("No solutions linked yet.")
+        layout.addWidget(self.no_links, 1)
+        self.references.setAccessibleName("Linked solutions")
         layout.addWidget(self.references, 1)
         layout.addLayout(actions)
-        layout.addWidget(QLabel("Existing managed solution PDFs"))
+        layout.addWidget(divider())
+        layout.addWidget(heading("Available solutions"))
         layout.addLayout(add_row)
+        self.empty_hint = hint("Import another solution PDF from File to link it here.")
+        layout.addWidget(self.empty_hint)
         layout.addWidget(close)
-        compact_layout(layout, margin=PAGE_MARGIN)
-        compact_layout(actions)
-        compact_layout(add_row)
         self._refresh()
 
     @staticmethod
@@ -63,6 +68,7 @@ class ReferenceDialog(QDialog):
         for file in files:
             item = QListWidgetItem(self._label(file))
             item.setData(Qt.ItemDataRole.UserRole, file.id)
+            item.setToolTip(item.text())
             self.references.addItem(item)
             if file.id == selected_id:
                 self.references.setCurrentItem(item)
@@ -71,7 +77,16 @@ class ReferenceDialog(QDialog):
         for file in self.service.list_files():
             if file.document_type is DocumentType.SOLUTION and file.id not in associated:
                 self.available.addItem(self._label(file), file.id)
-        self.add_button.setEnabled(self.available.count() > 0)
+        self.no_links.setVisible(not files)
+        self.references.setVisible(bool(files))
+        available = self.available.count() > 0
+        if available:
+            self.available.setCurrentIndex(0)
+        self.add_button.setEnabled(available)
+        self.available.setEnabled(available)
+        self.empty_hint.setVisible(not available)
+        if self.references.count() and self.references.currentRow() < 0:
+            self.references.setCurrentRow(0)
         self._update_actions()
 
     def _update_actions(self, *_):

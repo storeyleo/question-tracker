@@ -3,16 +3,15 @@ from __future__ import annotations
 from collections import defaultdict
 from collections.abc import Callable
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QAction, QBrush, QColor
+from PySide6.QtCore import QSignalBlocker, Qt
+from PySide6.QtGui import QAction, QColor
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
     QColorDialog,
     QDialog,
-    QFormLayout,
     QGridLayout,
-    QGroupBox,
+    QHeaderView,
     QHBoxLayout,
     QInputDialog,
     QLabel,
@@ -24,7 +23,6 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QPushButton,
     QSplitter,
-    QStyle,
     QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
@@ -43,11 +41,7 @@ from question_tracker.domain.questions import (
 )
 from question_tracker.domain.tracking import NoteConflictPolicy, SetupState, Topic
 from question_tracker.ui.colours import contrasting_text_colour
-from question_tracker.ui.layout_spacing import (
-    PAGE_MARGIN,
-    SECTION_SPACING,
-    compact_layout,
-)
+from question_tracker.ui.dialogs import dialog_layout, divider, form_layout, heading, hint, primary, swatch
 from question_tracker.ui.quick_builder import QuickBuilderDialog
 
 
@@ -66,7 +60,6 @@ class QuestionEditorDialog(QDialog):
         self._questions: tuple[Question, ...] = ()
         self._topics: tuple[Topic, ...] = ()
         self._question_items: dict[str, QTreeWidgetItem] = {}
-        self._updating_assignments = False
         self._loading_question_details = False
 
         question_set = service.get_question_set(question_set_id)
@@ -78,9 +71,10 @@ class QuestionEditorDialog(QDialog):
         self.display_name_edit.editingFinished.connect(self._save_display_name)
         self.general_note_edit = QPlainTextEdit(question_set.general_note)
         self.general_note_edit.setObjectName("generalNoteEdit")
-        self.general_note_edit.setMaximumHeight(64)
         self.general_note_edit.textChanged.connect(self._save_general_note)
-        metadata = QFormLayout()
+        self.general_note_edit.setPlaceholderText("Notes for the whole question set")
+        self.general_note_edit.setFixedHeight(54)
+        metadata = form_layout()
         metadata.addRow("Display name", self.display_name_edit)
         metadata.addRow("General note", self.general_note_edit)
 
@@ -88,7 +82,10 @@ class QuestionEditorDialog(QDialog):
         self.question_tree.setObjectName("questionTree")
         self.question_tree.setColumnCount(2)
         self.question_tree.setHeaderLabels(("Question hierarchy", "Label"))
-        self.question_tree.setAlternatingRowColors(True)
+        self.question_tree.setAccessibleName("Question hierarchy")
+        self.question_tree.header().setStretchLastSection(False)
+        self.question_tree.header().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        self.question_tree.setIndentation(18)
         self.question_tree.setSelectionMode(
             QAbstractItemView.SelectionMode.ExtendedSelection
         )
@@ -129,16 +126,17 @@ class QuestionEditorDialog(QDialog):
 
         left = QWidget()
         left_layout = QVBoxLayout(left)
-        left_layout.setContentsMargins(0, 0, 0, 0)
-        left_layout.addWidget(self.question_tree)
-        left_layout.addLayout(question_buttons)
+        left_layout.setContentsMargins(0, 0, 12, 0)
         self.quick_builder_button = self._button(
             "Quick builder…", "quickBuilderButton", self._quick_build
         )
         structure_tools = QHBoxLayout()
-        structure_tools.addWidget(self.quick_builder_button)
+        structure_tools.addWidget(heading("Questions"))
         structure_tools.addStretch()
+        structure_tools.addWidget(self.quick_builder_button)
         left_layout.addLayout(structure_tools)
+        left_layout.addWidget(self.question_tree, 1)
+        left_layout.addLayout(question_buttons)
         self.reset_button = QPushButton("Reset")
         self.reset_button.setObjectName("resetQuestionSetButton")
         reset_menu = QMenu(self.reset_button)
@@ -151,29 +149,30 @@ class QuestionEditorDialog(QDialog):
         reset_menu.addAction(self.reset_attempts_action)
         reset_menu.addAction(self.reset_questions_action)
         self.reset_button.setMenu(reset_menu)
-        self.reset_button.setIcon(
-            self.style().standardIcon(QStyle.StandardPixmap.SP_MessageBoxWarning)
-        )
+        self.reset_button.setAutoDefault(False)
         self.reset_button.setToolTip(
             "Reset tracking history or questions (confirmation required)"
         )
 
         self.question_note_edit = QPlainTextEdit()
         self.question_note_edit.setObjectName("questionNoteEdit")
-        self.question_note_edit.setMaximumHeight(64)
+        self.question_note_edit.setFixedHeight(70)
+        self.question_note_edit.setPlaceholderText("Question note")
+        self.question_note_edit.setAccessibleName("Question note")
         self.question_note_edit.textChanged.connect(self._save_question_note)
         self.bookmark_check = QCheckBox("Bookmarked")
         self.bookmark_check.setObjectName("bookmarkCheck")
         self.bookmark_check.toggled.connect(self._save_bookmark)
-        details = QGroupBox("Selected question")
-        details_layout = QVBoxLayout(details)
-        details_layout.addWidget(QLabel("Question note"))
-        details_layout.addWidget(self.question_note_edit)
-        details_layout.addWidget(self.bookmark_check)
-
+        self.selected_heading = heading("Selected question")
+        self.selected_heading.setWordWrap(True)
         self.topic_list = QListWidget()
         self.topic_list.setObjectName("topicList")
+        self.topic_list.setAccessibleName("Question labels")
+        self.topic_list.setToolTip("Ticking a label replaces the previous label for each selected question.")
         self.topic_list.currentItemChanged.connect(self._topic_selection_changed)
+        # One list supports both row selection for edits and checkboxes for assignment.
+        self.assignment_list = self.topic_list
+        self.topic_list.itemChanged.connect(self._assignment_changed)
         topic_buttons = QGridLayout()
         self.add_topic_button = self._button("Add", "addTopicButton", self._add_topic)
         self.rename_topic_button = self._button(
@@ -201,28 +200,25 @@ class QuestionEditorDialog(QDialog):
         ):
             topic_buttons.addWidget(button, index // 3, index % 3)
 
-        self.assignment_list = QListWidget()
-        self.assignment_list.setObjectName("topicAssignmentList")
-        self.assignment_list.itemChanged.connect(self._assignment_changed)
-        topics = QGroupBox("Labels")
-        topics_layout = QVBoxLayout(topics)
-        topics_layout.addWidget(self.topic_list)
-        topics_layout.addLayout(topic_buttons)
-        self.assignment_heading = QLabel("Label for selected leaves (a new choice replaces the previous label)")
-        self.assignment_heading.setWordWrap(True)
-        topics_layout.addWidget(self.assignment_heading)
-        topics_layout.addWidget(self.assignment_list)
-
+        self.assignment_heading = hint("")
         right = QWidget()
         right_layout = QVBoxLayout(right)
-        right_layout.setContentsMargins(0, 0, 0, 0)
-        right_layout.addWidget(details)
-        right_layout.addWidget(topics)
+        right_layout.setContentsMargins(12, 0, 0, 0)
+        right_layout.addWidget(self.selected_heading)
+        right_layout.addWidget(self.question_note_edit)
+        right_layout.addWidget(self.bookmark_check)
+        right_layout.addSpacing(6)
+        right_layout.addWidget(heading("Labels"))
+        right_layout.addWidget(self.assignment_heading)
+        right_layout.addWidget(self.topic_list, 1)
+        right_layout.addLayout(topic_buttons)
 
         splitter = QSplitter()
+        splitter.setHandleWidth(1)
+        splitter.setChildrenCollapsible(False)
         splitter.addWidget(left)
         splitter.addWidget(right)
-        splitter.setSizes([550, 450])
+        splitter.setSizes([550, 410])
 
         self.finish_setup_button = self._button(
             "Finish setup", "finishSetupButton", self._finish_setup
@@ -231,27 +227,21 @@ class QuestionEditorDialog(QDialog):
             question_set.setup_state is SetupState.NEEDS_SETUP
         )
         self.close_button = self._button("Close", "closeEditorButton", self.accept)
+        primary(self.finish_setup_button)
+        if question_set.setup_state is SetupState.READY:
+            self.close_button.setDefault(True)
         final_buttons = QHBoxLayout()
         final_buttons.addWidget(self.reset_button)
-        final_buttons.addStretch()
+        final_buttons.addWidget(hint("Changes save automatically."), 1)
         final_buttons.addWidget(self.close_button)
         final_buttons.addWidget(self.finish_setup_button)
 
-        layout = QVBoxLayout(self)
+        layout = dialog_layout(self, "Question setup")
         layout.addLayout(metadata)
+        layout.addWidget(divider())
         layout.addWidget(splitter, 1)
+        layout.addWidget(divider())
         layout.addLayout(final_buttons)
-
-        for group in (details, topics):
-            group.setFlat(True)
-            compact_layout(group.layout(), margin=PAGE_MARGIN)
-        for inner in (
-            metadata, question_buttons, left_layout, structure_tools,
-            topic_buttons, right_layout, final_buttons,
-        ):
-            compact_layout(inner)
-        compact_layout(layout, margin=PAGE_MARGIN)
-        layout.setSpacing(SECTION_SPACING)
 
         self._refresh_topics()
         self._refresh_questions()
@@ -261,6 +251,7 @@ class QuestionEditorDialog(QDialog):
     ) -> QPushButton:
         button = QPushButton(text)
         button.setObjectName(object_name)
+        button.setAutoDefault(False)
         button.clicked.connect(callback)
         return button
 
@@ -313,7 +304,7 @@ class QuestionEditorDialog(QDialog):
         for topic in self._topics:
             item = QListWidgetItem(topic.title)
             item.setData(Qt.ItemDataRole.UserRole, topic.id)
-            self._style_topic_item(item, topic)
+            item.setIcon(swatch(topic.colour))
             self.topic_list.addItem(item)
             if topic.id == preferred_id:
                 selected_item = item
@@ -321,6 +312,8 @@ class QuestionEditorDialog(QDialog):
             self.topic_list.setCurrentItem(selected_item)
         elif self.topic_list.count():
             self.topic_list.setCurrentRow(0)
+        else:
+            self._topic_selection_changed(None, None)
         self._refresh_assignments()
         self._refresh_question_topic_badges()
 
@@ -333,6 +326,12 @@ class QuestionEditorDialog(QDialog):
             selected_questions[0] if len(selected_questions) == 1 else None
         )
         enabled = question is not None
+        if enabled:
+            self.selected_heading.setText(f"Question {visible_question_label(question.id, self._questions)}")
+        elif selected_questions:
+            self.selected_heading.setText(f"{len(selected_questions)} questions selected")
+        else:
+            self.selected_heading.setText("Select a question")
         for button in (
             self.add_sibling_button,
             self.add_child_button,
@@ -370,19 +369,10 @@ class QuestionEditorDialog(QDialog):
         enabled = self._selected_topic_id() is not None
         self.rename_topic_button.setEnabled(enabled)
         self.delete_topic_button.setEnabled(enabled)
-        self.topic_up_button.setEnabled(enabled)
-        self.topic_down_button.setEnabled(enabled)
+        row = self.topic_list.currentRow()
+        self.topic_up_button.setEnabled(row > 0)
+        self.topic_down_button.setEnabled(0 <= row < self.topic_list.count() - 1)
         self.topic_colour_button.setEnabled(enabled)
-        if current is None:
-            self.topic_colour_button.setStyleSheet("")
-            return
-        topic = self.service.get_topic(
-            str(current.data(Qt.ItemDataRole.UserRole))
-        )
-        self.topic_colour_button.setStyleSheet(
-            f"background: {topic.colour}; "
-            f"color: {contrasting_text_colour(topic.colour)};"
-        )
 
     def _refresh_assignments(self) -> None:
         selected_ids = self._selected_question_ids()
@@ -398,35 +388,31 @@ class QuestionEditorDialog(QDialog):
             if assignable
             else {}
         )
-        self._updating_assignments = True
-        try:
-            self.assignment_list.clear()
-            for topic in self._topics:
-                item = QListWidgetItem(topic.title)
-                item.setData(Qt.ItemDataRole.UserRole, topic.id)
-                self._style_topic_item(item, topic)
-                item.setFlags(
-                    item.flags()
-                    | Qt.ItemFlag.ItemIsUserCheckable
-                )
-                assigned_count = sum(
-                    topic.id in assigned for assigned in assignments.values()
-                )
-                if assigned_count == len(selected_leaf_ids) and selected_leaf_ids:
+        with QSignalBlocker(self.topic_list):
+            for index, topic in enumerate(self._topics):
+                item = self.topic_list.item(index)
+                flag = Qt.ItemFlag.ItemIsUserCheckable
+                item.setFlags(item.flags() | flag if assignable else item.flags() & ~flag)
+                if not assignable:
+                    item.setData(Qt.ItemDataRole.CheckStateRole, None)
+                    continue
+                assigned_count = sum(topic.id in assigned for assigned in assignments.values())
+                if assigned_count == len(selected_leaf_ids):
                     state = Qt.CheckState.Checked
                 elif assigned_count:
                     state = Qt.CheckState.PartiallyChecked
                 else:
                     state = Qt.CheckState.Unchecked
                 item.setCheckState(state)
-                self.assignment_list.addItem(item)
-            self.assignment_list.setEnabled(assignable)
-            self.assignment_heading.setText(
-                f"One label per leaf — {len(selected_leaf_ids)} selected. "
-                "Checking a label replaces the previous choice."
-            )
-        finally:
-            self._updating_assignments = False
+        if not self._topics:
+            text = "Add a label to group questions by topic."
+        elif not assignable:
+            text = "Select questions to assign a label."
+        else:
+            n = len(selected_leaf_ids)
+            target = "this question" if n == 1 else f"{n} questions"
+            text = f"Tick one label for {target}. Select a row to edit it."
+        self.assignment_heading.setText(text)
 
     def _add_root(self) -> None:
         label = self._ask_text("Add root question", "Local label")
@@ -541,6 +527,8 @@ class QuestionEditorDialog(QDialog):
                 self,
                 "Delete question",
                 "Delete this question and all of its children?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+                QMessageBox.StandardButton.Cancel,
             )
             if response == QMessageBox.StandardButton.Yes:
                 self._run_question_action(
@@ -560,7 +548,9 @@ class QuestionEditorDialog(QDialog):
             "Delete permanently", QMessageBox.ButtonRole.DestructiveRole
         )
         move = prompt.addButton("Move history", QMessageBox.ButtonRole.ActionRole)
-        prompt.addButton(QMessageBox.StandardButton.Cancel)
+        cancel = prompt.addButton(QMessageBox.StandardButton.Cancel)
+        prompt.setDefaultButton(cancel)
+        prompt.setEscapeButton(cancel)
         prompt.exec()
         if prompt.clickedButton() is permanent:
             self._run_question_action(
@@ -685,6 +675,8 @@ class QuestionEditorDialog(QDialog):
                 self,
                 "Delete label",
                 "Delete this label and remove all of its assignments?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+                QMessageBox.StandardButton.Cancel,
             )
             != QMessageBox.StandardButton.Yes
         ):
@@ -728,8 +720,6 @@ class QuestionEditorDialog(QDialog):
             self._refresh_topics(topic_id)
 
     def _assignment_changed(self, item: QListWidgetItem) -> None:
-        if self._updating_assignments:
-            return
         question_ids = self.service.effective_leaf_question_ids(
             self.question_set_id, self._selected_question_ids()
         )
@@ -755,6 +745,8 @@ class QuestionEditorDialog(QDialog):
                 "Permanently delete every attempt and attempt note for this "
                 "question set? Questions, bookmarks, question notes, topics, "
                 "and files will be preserved.",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+                QMessageBox.StandardButton.Cancel,
             )
             != QMessageBox.StandardButton.Yes
         ):
@@ -784,6 +776,7 @@ class QuestionEditorDialog(QDialog):
         if reset is None:
             return
         self.finish_setup_button.setVisible(True)
+        self.finish_setup_button.setDefault(True)
         self._refresh_questions()
         self._refresh_topics()
 
@@ -828,6 +821,7 @@ class QuestionEditorDialog(QDialog):
             badges.setSpacing(3)
             for topic in sorted(topics, key=lambda value: value.sort_order):
                 badge = QLabel(topic.title)
+                badge.setTextFormat(Qt.TextFormat.PlainText)
                 badge.setObjectName(f"topicBadge-{question_id}-{topic.id}")
                 badge.setStyleSheet(
                     f"background: {topic.colour}; "
@@ -838,11 +832,6 @@ class QuestionEditorDialog(QDialog):
                 badges.addWidget(badge)
             badges.addStretch()
             self.question_tree.setItemWidget(item, 1, container)
-
-    @staticmethod
-    def _style_topic_item(item: QListWidgetItem, topic: Topic) -> None:
-        item.setBackground(QBrush(QColor(topic.colour)))
-        item.setForeground(QBrush(QColor(contrasting_text_colour(topic.colour))))
 
     def _run_question_action(
         self,

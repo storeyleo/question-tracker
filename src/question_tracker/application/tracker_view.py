@@ -95,6 +95,33 @@ class ModuleTrackerSnapshot:
         return sum(snapshot.attempted_count for snapshot in self.question_sets)
 
 
+def wrapped_question_rows(snapshot: TrackerSnapshot, capacity: int) -> tuple[range, ...]:
+    """Partition visible leaves without splitting a family that fits a row.
+
+    If a root is wider than a row, protect its second-level groups instead.
+    The ranges refer to the original columns so filtering and keyboard order
+    remain independent of window size.
+    """
+    capacity = max(1, capacity)
+    protected = {}
+    for span in snapshot.parent_spans:
+        length = span.end_column - span.start_column + 1
+        if length <= capacity:
+            protected[span.start_column] = max(length, protected.get(span.start_column, 1))
+
+    rows = []
+    start = cursor = 0
+    while cursor < len(snapshot.columns):
+        size = protected.get(cursor, 1)
+        if cursor + size - start > capacity:
+            rows.append(range(start, cursor))
+            start = cursor
+        cursor += size
+    if cursor > start:
+        rows.append(range(start, cursor))
+    return tuple(rows)
+
+
 def adjacent_leaf_id(
     snapshot: TrackerSnapshot, selected_question_id: str | None, offset: int
 ) -> str | None:

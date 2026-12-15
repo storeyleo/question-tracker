@@ -196,7 +196,7 @@ def test_visible_home_refresh_keeps_module_cards_accessible(
             home.library_browser.setCurrentItem(home.library_browser.file_item(setup.id))
             home.quick_setup_button.click()
         else:
-            home.refresh_button.click()
+            home.refresh_action.trigger()
         card = home.module_cards[("Year 2", "Analysis")]
         qtbot.waitUntil(lambda: card.isVisible() and home.module_scroll.viewport().height() >= card.sizeHint().height())
         # The whole button, not just a sliver, must be reachable in the viewport.
@@ -241,8 +241,8 @@ def test_home_module_cards_show_multiple_modules_and_open_exact_tracker(
         ("Year 1", "Analysis"),
     }
     card = home.module_cards[("Year 1", "Analysis")]
-    assert "Analysis" in card.text()
-    assert "Problem Sheets: 0 / 1 attempted" in card.text()
+    assert card.text() == "Analysis"
+    assert "Problem Sheets: 0 / 1 attempted" in card.toolTip()
     qtbot.mouseClick(card, Qt.MouseButton.LeftButton)
 
     expected = library_service.question_sets_for_module("Year 1", "Analysis")[0]
@@ -286,7 +286,7 @@ def test_home_needs_setup_action_opens_editor_and_refreshes_summary(
     assert home.needs_setup_tree.topLevelItemCount() == 0
     assert "Problem Sheets: 0 / 1 attempted" in home.module_cards[
         ("Year 2", "Analysis")
-    ].text()
+    ].toolTip()
 
 
 def test_home_quick_browser_routes_main_and_solution_files(
@@ -355,10 +355,10 @@ def test_home_generic_marking_and_import_buttons_open_expected_workflows(
     )
     qtbot.addWidget(home)
 
-    qtbot.mouseClick(home.generic_marking_button, Qt.MouseButton.LeftButton)
-    qtbot.mouseClick(home.add_problem_sheet_button, Qt.MouseButton.LeftButton)
-    qtbot.mouseClick(home.add_solution_button, Qt.MouseButton.LeftButton)
-    qtbot.mouseClick(home.add_past_paper_button, Qt.MouseButton.LeftButton)
+    home.marking_action.trigger()
+    home.import_actions[DocumentType.PROBLEM_SHEET].trigger()
+    home.import_actions[DocumentType.SOLUTION].trigger()
+    home.import_actions[DocumentType.PAST_PAPER].trigger()
 
     assert marking_calls == [None]
     assert imported_types == [
@@ -402,9 +402,9 @@ def test_home_import_actions_add_all_types_and_refresh_counts(
     )
     qtbot.addWidget(home)
 
-    qtbot.mouseClick(home.add_problem_sheet_button, Qt.MouseButton.LeftButton)
-    qtbot.mouseClick(home.add_solution_button, Qt.MouseButton.LeftButton)
-    qtbot.mouseClick(home.add_past_paper_button, Qt.MouseButton.LeftButton)
+    home.import_actions[DocumentType.PROBLEM_SHEET].trigger()
+    home.import_actions[DocumentType.SOLUTION].trigger()
+    home.import_actions[DocumentType.PAST_PAPER].trigger()
 
     summary = home.module_cards[("Year 2", "Analysis")].summary
     assert summary.problem_sheets.total == 1
@@ -430,7 +430,7 @@ def test_home_create_year_module_validation_and_immediate_refresh(
     monkeypatch.setattr(
         QInputDialog, "getText", lambda *args, **kwargs: ("Revision", True)
     )
-    qtbot.mouseClick(home.create_year_button, Qt.MouseButton.LeftButton)
+    home.create_year_action.trigger()
     assert home.snapshot.years == ("Revision",)
 
     monkeypatch.setattr(
@@ -439,7 +439,7 @@ def test_home_create_year_module_validation_and_immediate_refresh(
     monkeypatch.setattr(
         QInputDialog, "getText", lambda *args, **kwargs: ("Methods", True)
     )
-    qtbot.mouseClick(home.create_module_button, Qt.MouseButton.LeftButton)
+    home.create_module_action.trigger()
 
     module = application_paths.managed_library_root / "Revision" / "Methods"
     assert {path.name for path in module.iterdir()} == set(STANDARD_CATEGORY_FOLDERS)
@@ -455,7 +455,7 @@ def test_home_create_year_module_validation_and_immediate_refresh(
     monkeypatch.setattr(
         QInputDialog, "getText", lambda *args, **kwargs: ("../unsafe", True)
     )
-    qtbot.mouseClick(home.create_year_button, Qt.MouseButton.LeftButton)
+    home.create_year_action.trigger()
     assert warnings and "Invalid folder name" in warnings[-1]
     assert not (application_paths.managed_library_root / "unsafe").exists()
 
@@ -497,7 +497,7 @@ def test_home_tree_expansion_survives_module_creation(
     monkeypatch.setattr(
         QInputDialog, "getText", lambda *args, **kwargs: ("Topology", True)
     )
-    qtbot.mouseClick(home.create_module_button, Qt.MouseButton.LeftButton)
+    home.create_module_action.trigger()
 
     for path in expanded_paths:
         assert home.library_browser.folder_item(path).isExpanded()
@@ -533,7 +533,7 @@ def test_home_tree_expansion_survives_manual_refresh(
     for path in expanded_paths:
         home.library_browser.folder_item(path).setExpanded(True)
 
-    qtbot.mouseClick(home.refresh_button, Qt.MouseButton.LeftButton)
+    home.refresh_action.trigger()
 
     for path in expanded_paths:
         assert home.library_browser.folder_item(path).isExpanded()
@@ -560,7 +560,7 @@ def test_home_tree_selection_survives_refresh_by_relative_path(
         home.library_browser.file_item(managed_file.id)
     )
 
-    qtbot.mouseClick(home.refresh_button, Qt.MouseButton.LeftButton)
+    home.refresh_action.trigger()
 
     assert home.library_browser.selected_file_id() == managed_file.id
 
@@ -590,7 +590,7 @@ def test_home_tree_removed_selected_path_is_handled_safely(
     home.library_browser.setCurrentItem(home.library_browser.folder_item(path))
     custom_folder.rmdir()
 
-    qtbot.mouseClick(home.refresh_button, Qt.MouseButton.LeftButton)
+    home.refresh_action.trigger()
 
     assert home.library_browser.folder_item(path) is None
     assert home.library_browser.currentItem() is None
@@ -626,11 +626,11 @@ def test_home_refresh_discovers_external_module_and_pdf_without_restart(
     )
     empty_custom_folder.mkdir(parents=True)
 
-    qtbot.mouseClick(home.refresh_button, Qt.MouseButton.LeftButton)
+    home.refresh_action.trigger()
 
     assert external.is_file()
     card = home.module_cards[("Year 4", "Numerical Methods")]
-    assert "Past Papers: 0 / 1 attempted" in card.text()
+    assert "Past Papers: 0 / 1 attempted" in card.toolTip()
     assert home.needs_setup_tree.topLevelItemCount() == 1
     managed_file = next(
         item
@@ -795,7 +795,7 @@ def test_home_reference_management_add_reorder_remove_keeps_files_and_tracking(
     assert tracking_service.get_attempt(attempt.id).question_id == question.id
 
 
-def test_solution_from_main_window_home_opens_in_marking_right_pane(
+def test_solution_from_main_window_home_opens_in_single_view(
     qtbot,
     tracking_service: TrackingService,
     library_service: LibraryService,
@@ -820,5 +820,5 @@ def test_solution_from_main_window_home_opens_in_marking_right_pane(
 
     workspace = window.centralWidget()
     assert isinstance(workspace, MarkingWorkspace)
-    assert workspace.left_pane.mode == "files"
-    assert workspace.right_pane.current_file_id == solution.id
+    assert workspace.right_pane.isHidden()
+    assert workspace.left_pane.current_file_id == solution.id

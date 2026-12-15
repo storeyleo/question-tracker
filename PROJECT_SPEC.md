@@ -215,20 +215,22 @@ Initial default statuses/keybinds:
 4 = Dark red
     Did not know how to start
 
-White means that no attempt exists and is not itself an attempt status.
+An empty square indicates that no attempt exists.
 
 Colours and keybinds may become user-configurable later.
 
 ### Attempt display
 
-Attempts are displayed as offset/overlapping coloured boxes.
+Both the main tracker and the compact tracker in Marking show the latest
+attempt as a solid square. Up to three
+earlier attempts appear as thin strips underneath, most recent first. An
+unattempted question has a transparent square with a thin grey outline.
 
-The oldest attempt is furthest behind.
-
-The newest attempt is on top.
-
-Previous attempts remain partially visible behind the latest attempt so that
-the question's history can be understood at a glance.
+Click a square to select it. Double-click a filled square to edit the latest
+attempt, or click a strip to edit that attempt. History in the floating
+toolbar and the question context menu open the full attempt history.
+Double-clicking an empty square also opens history. Keep every attempt in
+storage unless the user explicitly deletes it.
 
 ---
 
@@ -302,30 +304,53 @@ Unconfigured PDFs are shown separately as "Needs setup" rather than incomplete.
 
 Colour filtering should use each question's latest attempt.
 
-Future functionality should include sorting/filtering by colour to quickly
-find questions requiring reattempts.
+Review groups questions by their latest result and supports filtering by
+each colour, including a separate option for unattempted questions.
 
 ---
 
 ## Main UI
 
-### Home Screen
+### Phase 1 — Shared navigation and appearance
 
-The home screen contains module cards.
+Use a compact productivity interface with a neutral light theme and a dark
+charcoal theme. View → Dark mode toggles the theme manually. Use monochrome
+line icons, slightly rounded controls, subtle separators, clear keyboard
+focus, and no animations. Preserve the meaning of attempt and label colours.
+Use the shared styles in ui/shell.py throughout the redesign.
 
-Modules are separated by their structured managed-library academic year, with
-an Other heading for an empty year. Cards wrap into additional rows as the
-available width decreases. The module panel scrolls vertically and retains its
-persisted splitter sizes and a usable minimum height.
+The top bar provides Back and Forward, followed by Home, Tracker, Marking
+and Review with icons, text and an active-page indicator. Keep all keyboard
+shortcuts. File contains creation, PDF imports, managed library, exports,
+portable import and library location. Edit contains undo and redo. View
+contains the library toggle, tracker zoom, tracker appearance and theme.
+Tools includes setup, question sets, a fresh marking workspace, group
+creation and library refresh. Everyday PDF controls stay in the viewer.
+
+Start at Home. Tracker and Marking independently resume their last workspace,
+including after restart. If a saved choice is unavailable, allow selection
+from Home or the Marking file browsers. A new marking workspace remains
+available independently of the saved selection.
+
+### Phase 1 — Home
+
+Use a centred, vertically scrolling list organised by academic year, then
+group where applicable. Show Other for an unnamed year. Year and group
+headings collapse independently. Each module row shows just its name, with
+progress counts in a tooltip. Open a ready module in Tracker. For modules
+awaiting setup, select the corresponding setup entry. For empty modules,
+show the library folder.
 
 Each year can have optional organisational groups (for example Physics or
 Maths). New Group, Rename and Delete actions manage them. Group names are
 trimmed, non-empty and unique within a year ignoring case. Groups and modules
 are displayed alphabetically; there is no manual ordering in this milestone.
 
-Use a module's “Drag to group” handle to move it between groups or back to
-Ungrouped in the same year. Cross-year drops are rejected. Dragging is separate
-from opening a module, and is also available for modules awaiting setup.
+Drag a module row into a group or Ungrouped within its year. Reject
+cross-year drops and keep dragging separate from clicking, including for
+modules awaiting setup. Right-click a module to browse it or change its
+group. Right-click a year or group to create a group. Existing groups also
+offer rename and confirmed deletion.
 
 These groups are persistent organisation metadata, not physical library
 folders. Migration 005 adds UUID-backed module_groups and a separate assignment
@@ -337,62 +362,39 @@ tree continues to represent the physical hierarchy and keeps its existing
 session expansion behaviour. An external module/year folder rename changes
 the existing identity; group assignments are not automatically inferred for it.
 
-Each module shows counts for problem sheets and past papers, including
-completion information.
-
-Clicking a module opens the Question Tracker screen.
-
-Below the module cards is a navigable quick-access file browser.
-
-Below that is an upload/import section for adding:
-
-- Problem Sheets
-- Solutions
-- Past Papers
-
-Users should also be able to manipulate folders/files directly inside the
-managed file library.
+The optional managed library sidebar is available from every page and
+closes on navigation. Its tabs contain the physical file browser, Needs
+setup and All sets. Retain folder expansion, file replacement, setup,
+editing, references, Tracker and Marking routes. Direct filesystem changes
+and PDF imports remain supported.
 
 ---
 
-## Question Tracker Screen
+## Question Tracker Screen — Phase 2
 
-The Question Tracker screen contains:
+The tracker uses the full width for Problem Sheets and Past Papers on one
+page. Click a sheet title to open its PDF in Marking. Hover over progress
+counts for completion and mastery details. The shared library sidebar is
+optional. Tools → Browse and reorder sheets opens the tree for navigation,
+setup and drag-and-drop ordering within each module and category.
 
-Left:
-    Collapsible file/module tree.
+Wrap visible questions on resize, zoom, sidebar changes and filtering.
+Keep each top-level family together if it fits on a row. For larger families,
+keep second-level groups together where possible. Repeat headings and label
+bands when they cross a row break. Wrapping changes only the display.
 
-Right:
-    Core question tracker with topic headings and coloured attempt boxes.
+A floating toolbar stays at the bottom centre and shows the selected
+question, four marking colours, bookmarks, notes and History. Hide the
+toolbar when there is no visible selection. Keep the selected question above
+it during keyboard navigation. Tracker zoom leaves toolbar controls unchanged.
 
-The tree should support:
+Render a thin rectangular band for each contiguous run of a label, with
+left-aligned text. Label text size and colour update on Apply and persist in
+the existing QSettings preferences. Text sizes are specified at the default
+60% zoom. History strip thickness reuses the saved attempt_stack_offset
+preference and is bounded to keep the strips thinner than the square.
 
-- Expand/collapse
-- Expand all
-- Navigation between modules and question sets
-
-Solution PDFs are hidden from this screen because they are primarily used
-during marking.
-
-The tracker provides an Edit function for modifying question structure and
-topics.
-
-Colour/status controls remain visible while using the tracker.
-
-The tracker uses a dense, spreadsheet-style grid with compact, consistently
-aligned question columns and minimal inter-cell spacing. Attempt history peeks
-straight downward behind the newest attempt, with no horizontal drift and a
-bounded visible stack for long histories. Tracker-content zoom remains a
-persisted UI preference and scales questions, headings and the single label
-band without enlarging the toolbar.
-
-All used question labels are rendered on one horizontal band, retaining a
-separate span for each contiguous run. Label text size and colour are global
-tracker appearance preferences, update immediately, and persist through the
-existing QSettings-backed appearance mechanism.
-
-The compact tracker header retains the Edit Questions and Open Marking actions;
-duplicate copies beneath individual sheet titles are not shown. Its bookmark
+The compact tracker header contains Edit Questions and Open Marking. Its bookmark
 filter offers All Questions, All Bookmarked (any type), and each stored bookmark
 type. Filtering never changes tracking data, preserves a still-visible
 selection, and otherwise chooses a sensible visible leaf.
@@ -405,44 +407,113 @@ editing control has focus.
 
 ---
 
-## Marking Workspace
+## Marking Workspace — Phase 3
 
-The marking workspace is primarily for checking the user's work against
-solutions and rapidly recording results.
+Start with a single PDF pane. Open a selected file, including a standalone
+solution, in that pane. For a sheet with one main PDF, open it directly.
+Otherwise show the file browser. Each pane has a back button to return to
+its own browser without changing the question being marked.
 
-It contains two independent PDF/file panes.
+Side by side opens a second pane with a draggable divider. If the main PDF
+belongs to one sheet with one linked solution, open that solution. Highlight
+multiple candidates in the file browser or allow manual selection when
+there is no match. Keep the current comparison and divider position when
+toggling the second pane off and on. Choosing a different primary document
+in single view clears the old comparison. After restarting, resume in
+single view and load the saved second file when Side by side is turned on.
 
-Each pane can initially display a file directory.
+Each pane has its own page controls, page number, zoom, fit to width,
+fit to page and Find. Fit paired documents to the pane width by default
+and respect manual zoom choices. Move fit controls into the overflow menu
+when space is limited. Rotate clockwise turns the document in that pane
+by 90 degrees in memory and leaves the stored PDF unchanged.
 
-Selecting a document opens the PDF in that pane.
+Ctrl+F searches the active pane. Up and Down navigate its pages. With two
+PDFs open, optional Sync scrolling links the relative vertical positions
+of the documents so they can have different lengths and zoom levels.
 
-A "<" / back control returns the pane to its file browser so another document
-can be selected.
+The collapsible bottom tracker is shared by both panes. Keep the selected
+question visible during keyboard navigation. Use the same attempt squares,
+history strips and topic bands as Tracker. Keep marking, notes, bookmarks
+and attempt history accessible from the compact controls.
 
-Solutions are visible within this workspace.
+## Review — Phase 4
 
-The interface should support commonly expected PDF controls including:
+Show the selected module's attempted and mastered counts, distribution of
+latest results, and number of bookmarked questions. Count only leaf questions
+in ready sheets and papers. Report sets needing setup separately. Keep the
+module totals stable as the list is filtered. Click a result or bookmark count
+to apply that filter and click again to show all questions.
 
-- Page navigation
-- Zoom
-- Fit to width
-- Fit to page
-- Rotate
-- Search
-- Jump to page
+By question set expands a breakdown of attempted and mastered counts and
+completion for each sheet or paper. Select a row or use the question set menu
+to limit the results to one set. Keep the breakdown collapsed on first entry.
 
-A compact/collapsible question-tracker strip should also be available in the
-marking workspace so the user can record attempts while viewing both PDFs.
+Default to Needs reattempt, covering partial, incorrect and no-start results.
+Also offer all questions, individual results, unattempted questions, all
+bookmarks and each named bookmark type. Show the stored bookmark names.
+Use sheet order by default. Sorting by status puts no-start questions first,
+then incorrect, partial, correct and unattempted. Most recent uses the latest
+attempt time and puts unattempted questions last. Break ties in sheet order.
 
----
+Show the selected question's note and latest attempt note. Enter or double-click
+opens Tracker. Both Tracker and Marking open on the selected question. Refresh
+results on return, preserving the module, sheet, filter, sort order, breakdown
+visibility and selected question where available. Filtering is read-only.
+
+## Tools and dialogs — Phase 5
+
+Use the shared light and charcoal dialog styles, section headings, neutral
+dividers and clearly distinguished primary actions. Keep native file and
+colour pickers. Destructive confirmations default to Cancel. Keep the
+option to move history when deleting questions that contain tracking data.
+
+Question setup shows the hierarchy and selected question details side by
+side with a draggable divider. Edits save automatically. The Quick builder
+shows how many markable questions the proposed structure adds before saving.
+Selecting a label row allows renaming, reordering, recolouring or deleting it.
+Ticking a checkbox assigns that label to the selected leaves, replacing any
+previous label. A partial check indicates a mixed selection. Keep the label
+controls usable before the first question is created.
+
+PDF imports preview the year, module, category and destination name. Keep
+inline year and module creation and the confirmation for replacing an
+existing file. Manage linked solutions independently of their PDF files.
+
+Tracker appearance groups question settings separately from headings and
+labels. Apply saves without closing, OK saves and closes, and Cancel discards
+unapplied changes including a pending reset. Bookmark management identifies
+the default type and retains selection after creation and renaming. Attempt
+history and editing use the tracker colours alongside text labels.
+
+File → Backups and transfer opens the database export, portable export and
+portable import options together with a copyable backup folder path.
+Validate a portable bundle before asking to replace the current library.
+Make clear that the safety copy covers only the database.
+
+## Responsive layouts and consistency — Phase 6
+
+Keep File, Edit, View and Tools visible as the window narrows. Switch the
+workspace buttons to icons with tooltips and accessible names when the text
+would crowd the menus. Show full titles again when space permits. Elide long
+module and sheet names, keeping the full names in tooltips. The library dock
+shares the current theme and provides a read-only, copyable folder path.
+
+Reflow Tracker actions below the title when necessary. Compact bookmark
+buttons retain their menu, full accessible name and tooltip. In Marking,
+keep page and zoom controls together on a second row in narrow panes. Allow
+horizontal scrolling for very small panes. Keep the reading position when
+resizing fitted documents and preserve the active question and search.
+
+In Review, wrap the status counts and filters to suit the available space.
+In narrow layouts show the selected question's latest attempt time beside
+the sort control. Restore the timestamp column as the list widens. Resizing
+does not change the module, selection, filter, sort order or tracking data.
 
 ## Future UI Features
 
 Not required for the first build but the architecture should not prevent:
 
-- Progress statistics
-- Colour filtering/sorting
-- Reattempt workflow
 - Configurable colours
 - Configurable keybinds
 - Improved graphical question-structure builder
@@ -461,7 +532,7 @@ Default shortcuts:
 Ctrl+Z = Undo
 Ctrl+Y = Redo
 
-Visible Undo/Redo controls should also be available.
+Undo and Redo must remain available from the Edit menu.
 
 The implementation should distinguish between correcting/editing an existing
 attempt and undoing the creation of an attempt.
@@ -470,13 +541,9 @@ attempt and undoing the creation of an attempt.
 
 ## Backups
 
-The application should automatically create periodic database backups.
-
-A limited number of recent backups should be retained so storage usage does
-not grow indefinitely.
-
-Exact backup frequency and retention count can be decided during
-implementation.
+On startup, save at most one automatic database backup per local calendar
+day and retain the latest 14. Keep pre-import safety copies separate from
+automatic backup rotation. PDFs are included in portable exports.
 
 ---
 
@@ -532,10 +599,10 @@ separately from the database and tracker appearance values. Tracker zoom is
 global, defaults to 60%, and restores within the supported 50–160% range.
 Zoom is saved when the user changes it.
 
-Home's module strip, library/right-hand panels, and Needs Setup/all-sets panels
-use draggable splitters. Their states are saved when handles move and restored
-on reopening. Invalid states fall back to defaults; panels cannot be collapsed,
-and the module strip keeps enough height for its buttons.
+Under ui/v1, dark saves the manual theme, home stores expanded states by
+year and group, and resume stores the last Tracker and Marking IDs. Save
+resume state on navigation and normal close. Clear the saved destinations
+when replacing the library. Leave legacy Home splitter settings unused.
 
 Home's per-folder Expand all action remains active for that branch during the
 current run, including newly discovered descendants and returns to Home. This
@@ -546,8 +613,8 @@ screen-opening methods. Unconsumed Back/Forward mouse-button releases navigate
 that history; embedded widgets accepting these events keep control. Ordinary
 mouse buttons are unchanged. New destinations discard forward history; bundle
 replacement resets history. History records tracker question selection and
-Review module/filter state when leaving a screen, rather than retaining old
-widgets. It does not record every internal pane, scroll, or tree interaction.
+Review selection and filters when leaving a screen. It keeps no old widgets.
+It does not record every internal pane, scroll, or tree interaction.
 
 The bookmark control distinguishes default-on from other-types-only and lists active types in its tooltip. Dropdown checkmarks reload for the selected question on opening, including after Undo/Redo.
 

@@ -110,11 +110,11 @@ def test_apply_from_tracker_preserves_data_selection_module_and_scroll(
     screen.select_question(selected)
     horizontal = screen.tracker_scroll.horizontalScrollBar()
     vertical = screen.tracker_scroll.verticalScrollBar()
-    assert horizontal.maximum() > 0 and vertical.maximum() > 0
+    assert horizontal.maximum() == 0 and vertical.maximum() > 0
     horizontal.setValue(horizontal.maximum() // 2)
     vertical.setValue(vertical.maximum() // 2)
     position = horizontal.value(), vertical.value()
-    changed = TrackerAppearance(64, 8, 6, 12, 2)
+    changed = TrackerAppearance(64, 8, 6, 12, 2, 14)
 
     def apply_and_close(dialog):
         for name, value in asdict(changed).items():
@@ -129,6 +129,8 @@ def test_apply_from_tracker_preserves_data_selection_module_and_scroll(
     qtbot.mouseClick(screen.appearance_button, Qt.MouseButton.LeftButton)
     qapp.processEvents()
     assert screen.appearance == changed == load_tracker_appearance(store)
+    from question_tracker.ui.tracker import TopicBandLabel
+    assert screen.findChild(TopicBandLabel).font().pixelSize() == 14
     assert screen.selected_question_id == selected
     assert screen.current_question_set_id == sets[0].id
     assert screen.module_snapshot is module

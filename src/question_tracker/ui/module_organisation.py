@@ -3,9 +3,10 @@ import json
 
 from PySide6.QtCore import QMimeData, Qt, Signal
 from PySide6.QtGui import QDrag
-from PySide6.QtWidgets import QApplication, QLabel, QWidget
+from PySide6.QtWidgets import QApplication, QWidget
 
 from question_tracker.domain.library import LibraryModule
+from question_tracker.ui.shell import NameButton
 
 MODULE_MIME = "application/x-question-tracker-module"
 
@@ -60,15 +61,14 @@ class ModuleDropArea(QWidget):
         self.module_dropped.emit(read_module(event.mimeData()), self.group_id)
 
 
-class ModuleDragHandle(QLabel):
-    """A drag surface also works for disabled, not-yet-ready module cards."""
+class ModuleRow(NameButton):
+    """Drag the row itself without activating the module on release."""
     def __init__(self, module: LibraryModule, parent=None):
-        super().__init__(parent)
+        super().__init__(module.module_name, parent)
         self.module = module
         self._press = None
-        self.setText("⋮⋮ Drag to group")
-        self.setToolTip("Drag this module to a group or Ungrouped in the same year")
-        self.setCursor(Qt.CursorShape.OpenHandCursor)
+        self.setObjectName("moduleRow")
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
 
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
@@ -79,7 +79,9 @@ class ModuleDragHandle(QLabel):
         if self._press is not None and event.buttons() & Qt.MouseButton.LeftButton:
             if (event.position().toPoint() - self._press).manhattanLength() >= QApplication.startDragDistance():
                 self._press = None
+                self.setDown(False)
                 drag = QDrag(self)
+                drag.setPixmap(self.grab())
                 drag.setMimeData(module_mime(self.module))
                 drag.exec(Qt.DropAction.MoveAction)
                 return

@@ -261,7 +261,7 @@ def test_attempt_box_opens_editor(
     screen = _screen(qtbot, tracking_service, library_service, question_set.id)
     button = screen.findChild(QPushButton, f"attemptButton-{attempt.id}")
 
-    qtbot.mouseClick(button, Qt.MouseButton.LeftButton)
+    qtbot.mouseDClick(button, Qt.MouseButton.LeftButton)
 
     assert opened == [attempt.id]
 
@@ -301,7 +301,7 @@ def test_unattempted_question_opens_history_from_attempt_area(
     )
 
     assert screen.hierarchy_headings[questions[0].id].text() == "1"
-    qtbot.mouseClick(empty_button, Qt.MouseButton.LeftButton)
+    qtbot.mouseDClick(empty_button, Qt.MouseButton.LeftButton)
 
     assert opened == [questions[0].id]
 
@@ -386,7 +386,7 @@ def test_attempted_question_opens_complete_history(
         next(action for action in cell.actions() if action.objectName() == "viewQuestionAttemptsAction").trigger()
     else:
         target = cell if access == "question" else cell.attempt_stack
-        qtbot.mouseClick(target, Qt.MouseButton.LeftButton, pos=QPoint(1, 1))
+        qtbot.mouseDClick(target, Qt.MouseButton.LeftButton, pos=QPoint(1, 1))
     assert opened == [question.id]
     assert screen.selected_question_id == question.id
 
@@ -407,12 +407,16 @@ def test_history_deletion_refreshes_tracker_and_is_one_undo_action(
         for index, status in enumerate((AttemptStatus.INCORRECT, AttemptStatus.PARTIAL, AttemptStatus.CORRECT))
     )
     screen = _screen(qtbot, tracking_service, library_service, question_set.id)
+    # Constrain the viewport independently of the toolbar's platform-specific minimum width.
+    screen.tracker_scroll.setFixedSize(340, 204)
+    qtbot.waitUntil(lambda: screen.tracker_scroll.horizontalScrollBar().maximum() == 0)
     screen.select_question(question.id)
     qapp.processEvents()
     horizontal = screen.tracker_scroll.horizontalScrollBar()
     vertical = screen.tracker_scroll.verticalScrollBar()
-    assert horizontal.maximum() > 0
-    horizontal.setValue(horizontal.maximum() // 2)
+    assert horizontal.maximum() == 0
+    assert vertical.maximum() > 0
+    vertical.setValue(vertical.maximum() // 2)
     scroll_position = (horizontal.value(), vertical.value())
     dialog = QuestionAttemptsDialog(tracking_service, screen.undo_stack, question.id, "21", screen)
     qtbot.addWidget(dialog)
@@ -421,7 +425,9 @@ def test_history_deletion_refreshes_tracker_and_is_one_undo_action(
         dialog.attempts_table.selectionModel().select(dialog.attempts_table.model().index(row, 0), flags)
     prompts = []
 
-    def cancel(parent, title, message):
+    def cancel(parent, title, message, buttons, default):
+        assert buttons == QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel
+        assert default == QMessageBox.StandardButton.Cancel
         prompts.append(message)
         return QMessageBox.StandardButton.No
 
@@ -502,7 +508,7 @@ def test_modal_history_deletion_keeps_initiating_cell_alive_until_return(
 
     QTimer.singleShot(0, screen, delete_in_real_modal_dialog)
     # Do not mock exec(): reproduce the actual nested modal/input-event path.
-    qtbot.mouseClick(initiating_cell, Qt.MouseButton.LeftButton, pos=QPoint(1, 1))
+    qtbot.mouseDClick(initiating_cell, Qt.MouseButton.LeftButton, pos=QPoint(1, 1))
     assert exercised == [True]
     qtbot.waitUntil(lambda: len(refresh_calls) == 1)
     assert screen.question_cells[question.id] is not initiating_cell
@@ -543,7 +549,7 @@ def test_attempt_editor_changes_existing_attempt_in_place(
     screen = _screen(qtbot, tracking_service, library_service, question_set.id)
     button = screen.findChild(QPushButton, f"attemptButton-{attempt.id}")
 
-    qtbot.mouseClick(button, Qt.MouseButton.LeftButton)
+    qtbot.mouseDClick(button, Qt.MouseButton.LeftButton)
 
     edited = tracking_service.get_attempt(attempt.id)
     assert edited.status is AttemptStatus.PARTIAL
@@ -619,6 +625,7 @@ def test_navigation_hides_solutions_and_marks_missing_and_needs_setup(
 
     screen = TrackerScreen(tracking_service, library_service, QUndoStack())
     qtbot.addWidget(screen)
+    screen.show_sheet_browser()
     texts = [
         item.text(0)
         for item in screen.navigation_tree.findItems(
@@ -632,25 +639,33 @@ def test_navigation_hides_solutions_and_marks_missing_and_needs_setup(
     assert any("2025" in text and "Needs setup" in text for text in texts)
 
 
-def test_many_questions_use_horizontal_scrolling(
+def test_many_questions_wrap_to_multiple_rows(
     qtbot, tracking_service: TrackingService, library_service: LibraryService
 ) -> None:
     question_set, _ = _ready_set(tracking_service, 30)
     screen = _screen(qtbot, tracking_service, library_service, question_set.id)
+    # Constrain the viewport independently of the toolbar's platform-specific minimum width.
+    screen.tracker_scroll.setFixedSize(340, 204)
     screen.resize(600, 450)
     qtbot.wait(20)
 
-    assert screen.tracker_scroll.horizontalScrollBar().maximum() > 0
+    assert screen.tracker_scroll.horizontalScrollBar().maximum() == 0
+    assert screen.tracker_scroll.verticalScrollBar().maximum() > 0
+    assert len({cell.y() for cell in screen.question_cells.values()}) > 1
+    assert all(cell.geometry().right() < screen.tracker_scroll.viewport().width()
+               for cell in screen.question_cells.values())
 
 
-def test_marking_an_offscreen_question_preserves_horizontal_scroll(
+def test_marking_a_wrapped_question_preserves_vertical_scroll(
     qtbot, tracking_service: TrackingService, library_service: LibraryService
 ) -> None:
     question_set, questions = _ready_set(tracking_service, 30)
     screen = _screen(qtbot, tracking_service, library_service, question_set.id)
+    # Constrain the viewport independently of the toolbar's platform-specific minimum width.
+    screen.tracker_scroll.setFixedSize(340, 204)
     screen.resize(600, 450)
     qtbot.wait(20)
-    scrollbar = screen.tracker_scroll.horizontalScrollBar()
+    scrollbar = screen.tracker_scroll.verticalScrollBar()
     scrollbar.setValue(scrollbar.maximum())
     original_position = scrollbar.value()
     screen.select_question(questions[-1].id)
@@ -813,7 +828,7 @@ def test_module_view_shows_all_ready_question_sets_together(
         qtbot, tracking_service, library_service, question_sets[0].id
     )
 
-    assert screen.title_label.text() == "Linear Algebra — All question sets"
+    assert screen.title_label.text() == "Linear Algebra"
     assert len(screen.module_snapshot.question_sets) == 2
     assert set(screen.question_cells) == set(question_ids)
 
@@ -852,7 +867,7 @@ def test_main_window_routes_tracker_back_to_home_with_shared_undo_stack(
     assert isinstance(tracker, TrackerScreen)
     assert tracker.undo_stack is window.undo_stack
 
-    back_button = tracker.findChild(QPushButton, "backToHomeButton")
+    back_button = window.bar.buttons["Home"]
     qtbot.mouseClick(back_button, Qt.MouseButton.LeftButton)
 
     assert isinstance(window.centralWidget(), HomeScreen)

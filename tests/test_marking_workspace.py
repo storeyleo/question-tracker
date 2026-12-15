@@ -5,6 +5,7 @@ from pathlib import Path
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QUndoStack
 from PySide6.QtPdf import QPdfDocument
+from PySide6.QtPdfWidgets import QPdfView
 from PySide6.QtWidgets import QInputDialog, QPlainTextEdit, QPushButton
 
 from question_tracker.application.library_service import LibraryService
@@ -128,7 +129,7 @@ def _browser_texts(workspace: MarkingWorkspace, side: str) -> list[str]:
     return texts
 
 
-def test_opening_set_loads_main_single_reference_and_selected_tracker(
+def test_opening_set_defers_single_reference_until_split_and_keeps_selected_tracker(
     qtbot,
     tracking_service: TrackingService,
     library_service: LibraryService,
@@ -148,6 +149,12 @@ def test_opening_set_loads_main_single_reference_and_selected_tracker(
     )
 
     assert workspace.left_pane.current_file_id == main_file.id
+    assert not workspace.side_by_side
+    assert workspace.right_pane.isHidden()
+    assert workspace.right_pane.current_file_id is None
+    assert workspace.sync_button.isHidden()
+    workspace.side_by_side_button.click()
+    assert workspace.right_pane.isVisible()
     assert workspace.right_pane.current_file_id == references[0].id
     assert workspace.compact_tracker.active_question_set_id == question_set.id
     assert workspace.compact_tracker.selected_question_id == leaves[1].id
@@ -176,6 +183,7 @@ def test_multiple_references_are_highlighted_but_not_arbitrarily_opened(
     )
 
     assert workspace.left_pane.current_file_id == main_file.id
+    workspace.side_by_side_button.click()
     assert workspace.right_pane.mode == "files"
     assert workspace.right_pane.current_file_id is None
     browser_text = _browser_texts(workspace, "right")
@@ -200,6 +208,7 @@ def test_missing_main_keeps_tracking_and_removing_reference_allows_single_auto_o
     )
     assert library_service.get_file(main.id).availability is FileAvailability.MISSING
     assert "missing" in workspace.left_pane.document_state_label.text().lower()
+    workspace.side_by_side_button.click()
     assert workspace.right_pane.current_file_id == refs[0].id
     assert library_service.path_for_file(refs[1].id).is_file()
     assert workspace.compact_tracker.active_question_set_id == question_set.id
@@ -263,6 +272,7 @@ def test_up_down_navigate_only_the_most_recently_active_pdf_pane(
         library_service,
         question_set_id=question_set.id,
     )
+    workspace.side_by_side_button.click()
     _wait_pdf_ready(qtbot, workspace)
 
     qtbot.mouseClick(
@@ -310,12 +320,14 @@ def test_pdf_page_shortcuts_are_suppressed_in_entry_controls(
         library_service,
         question_set_id=question_set.id,
     )
+    workspace.side_by_side_button.click()
     _wait_pdf_ready(qtbot, workspace)
 
     qtbot.mouseClick(
         workspace.right_pane.pdf_view.viewport(), Qt.MouseButton.LeftButton
     )
     assert workspace.active_pdf_pane is workspace.right_pane
+    workspace.left_pane.show_find()
     search = workspace.left_pane.search_edit
     search.setFocus()
     qtbot.wait(10)
@@ -402,6 +414,7 @@ def test_text_and_numeric_entry_suppress_marking_shortcuts(
         question_set_id=question_set.id,
     )
 
+    workspace.left_pane.show_find()
     workspace.left_pane.search_edit.setFocus()
     qtbot.keyClicks(workspace.left_pane.search_edit, "1234")
     assert workspace.left_pane.search_edit.text() == "1234"
@@ -444,6 +457,7 @@ def test_switching_active_tracker_does_not_change_open_pdfs(
         library_service,
         question_set_id=first_set.id,
     )
+    workspace.side_by_side_button.click()
     left_id = main_file.id
     right_id = references[0].id
 
@@ -491,6 +505,7 @@ def test_narrow_marking_workspace_keeps_splitter_and_both_panes_functional(
     assert isinstance(workspace, MarkingWorkspace)
     window.resize(540, 650)
     window.show()
+    workspace.side_by_side_button.click()
     _wait_pdf_ready(qtbot, workspace)
 
     workspace.document_splitter.setSizes((90, 430))
@@ -508,10 +523,9 @@ def test_narrow_marking_workspace_keeps_splitter_and_both_panes_functional(
         workspace.left_pane.toolbar_scroll.horizontalScrollBar().maximum()
         > 0
     )
-    assert (
-        workspace.right_pane.toolbar_scroll.horizontalScrollBar().maximum()
-        > 0
-    )
+    right = workspace.right_pane
+    overflow = right.toolbar_content.minimumSizeHint().width() > right.toolbar_scroll.viewport().width()
+    assert (right.toolbar_scroll.horizontalScrollBar().maximum() > 0) == overflow
     workspace.left_pane.next_page()
     qtbot.waitUntil(lambda: workspace.left_pane.current_page == 1)
     assert workspace.right_pane.current_page == 0
@@ -564,10 +578,7 @@ def test_home_and_tracker_route_to_marking_and_back_without_losing_attempt(
     assert workspace.compact_tracker.active_question_set_id == question_set.id
 
     workspace.compact_tracker.mark_selected(AttemptStatus.CORRECT)
-    qtbot.mouseClick(
-        workspace.findChild(QPushButton, "markingBackButton"),
-        Qt.MouseButton.LeftButton,
-    )
+    window.bar.buttons["Home"].click()
     assert isinstance(window.centralWidget(), HomeScreen)
     window.show_tracker(question_set.id)
     assert _attempt_count(tracking_service, leaves[0].id) == 1
@@ -607,6 +618,7 @@ def test_home_selected_set_controls_marking_context_and_tree_expansion(
     assert isinstance(first_workspace, MarkingWorkspace)
     assert first_workspace.compact_tracker.active_question_set_id == first_set.id
     assert first_workspace.left_pane.current_file_id == first_main.id
+    first_workspace.side_by_side_button.click()
     assert first_workspace.right_pane.current_file_id == first_references[0].id
 
     for pane in (first_workspace.left_pane, first_workspace.right_pane):
@@ -628,5 +640,170 @@ def test_home_selected_set_controls_marking_context_and_tree_expansion(
     assert isinstance(second_workspace, MarkingWorkspace)
     assert second_workspace.compact_tracker.active_question_set_id == second_set.id
     assert second_workspace.left_pane.current_file_id == second_main.id
+    second_workspace.side_by_side_button.click()
     assert second_workspace.right_pane.mode == "files"
     assert second_workspace.right_pane.current_file_id is None
+
+
+def test_sync_follows_either_document_and_keeps_zoom_independent(
+    qtbot, tracking_service, library_service, application_paths, pdf_factory
+):
+    sheet, leaves, _, _ = _create_ready_managed_set(
+        tracking_service, library_service, application_paths, pdf_factory
+    )
+    workspace = _workspace(qtbot, tracking_service, library_service, question_set_id=sheet.id)
+    workspace.side_by_side_button.click()
+    _wait_pdf_ready(qtbot, workspace)
+    left, right = workspace.left_pane, workspace.right_pane
+    a = left.pdf_view.verticalScrollBar()
+    b = right.pdf_view.verticalScrollBar()
+    qtbot.waitUntil(lambda: a.maximum() > 0 and b.maximum() > 0)
+    assert workspace.sync_button.isEnabled()
+    assert not workspace.sync_button.isChecked()
+    assert left.pdf_view.zoomMode() == right.pdf_view.zoomMode() == QPdfView.ZoomMode.FitToWidth
+    right.zoom_in()
+    assert left.pdf_view.zoomMode() == QPdfView.ZoomMode.FitToWidth
+    assert right.pdf_view.zoomMode() == QPdfView.ZoomMode.Custom
+    assert b.maximum() != a.maximum()
+    qtbot.mouseClick(left.pdf_view.viewport(), Qt.MouseButton.LeftButton)
+    a.setValue(a.maximum() // 3)
+    assert b.value() == 0
+    workspace.sync_button.click()
+    assert b.value() == round(a.value() * b.maximum() / a.maximum())
+    b.setValue(b.maximum() * 3 // 4)
+    assert a.value() == round(b.value() * a.maximum() / b.maximum())
+    a.setValue(a.maximum())
+    assert b.value() == b.maximum()
+    workspace.sync_button.click()
+    b.setValue(0)
+    assert a.value() == a.maximum()
+    workspace.sync_button.click()
+    right.show_files()
+    assert not workspace.sync_button.isChecked()
+    assert not workspace.sync_button.isEnabled()
+    assert workspace.selected_question_id == leaves[0].id
+
+
+def test_toggle_keeps_manual_solution_split_and_shortcuts(
+    qtbot, tracking_service, library_service, application_paths, pdf_factory
+):
+    sheet, leaves, _, refs = _create_ready_managed_set(
+        tracking_service, library_service, application_paths, pdf_factory, references=("Keys", "Notes")
+    )
+    workspace = _workspace(qtbot, tracking_service, library_service, question_set_id=sheet.id)
+    left, right = workspace.left_pane, workspace.right_pane
+    left.zoom_in()
+    workspace.side_by_side_button.click()
+    assert left.pdf_view.zoomFactor() == 1.2
+    assert not workspace.sync_button.isEnabled()
+    assert right.open_managed_file(refs[1].id)
+    _wait_pdf_ready(qtbot, workspace)
+    workspace.document_splitter.setSizes((700, 400))
+    sizes = workspace.document_splitter.sizes()
+    right.reset_zoom()
+    right.next_page()
+    qtbot.waitUntil(lambda: right.current_page == 1)
+    qtbot.mouseClick(right.pdf_view.viewport(), Qt.MouseButton.LeftButton)
+    qtbot.keyClick(workspace, Qt.Key.Key_F, Qt.KeyboardModifier.ControlModifier)
+    qtbot.waitUntil(right.search_edit.hasFocus)
+    assert not left.search_edit.isVisible()
+    qtbot.keyClicks(right.search_edit, "1234")
+    assert not tracking_service.attempts_for_question(leaves[0].id)
+    qtbot.keyClick(right.search_edit, Qt.Key.Key_Escape)
+    workspace.side_by_side_button.click()
+    assert right.isHidden()
+    assert workspace.active_pdf_pane is left
+    assert workspace.sync_button.isHidden()
+    qtbot.waitUntil(lambda: workspace.document_splitter.sizes()[1] == 0)
+    workspace.side_by_side_button.click()
+    qtbot.waitUntil(lambda: workspace.document_splitter.sizes() == sizes)
+    assert right.current_file_id == refs[1].id
+    assert right.current_page == 1
+    assert right.pdf_view.zoomMode() == QPdfView.ZoomMode.Custom
+    assert left.pdf_view.zoomFactor() == 1.2
+
+
+def test_comparison_matches_current_pdf_instead_of_unrelated_active_tracker(
+    qtbot, tracking_service, library_service, application_paths, pdf_factory
+):
+    sheet, _, _, refs = _create_ready_managed_set(
+        tracking_service, library_service, application_paths, pdf_factory
+    )
+    _, _, other, _ = _create_ready_managed_set(
+        tracking_service, library_service, application_paths, pdf_factory, stem="Other", references=()
+    )
+    workspace = _workspace(qtbot, tracking_service, library_service, question_set_id=sheet.id)
+    workspace.side_by_side_button.click()
+    assert workspace.right_pane.current_file_id == refs[0].id
+    workspace.side_by_side_button.click()
+    workspace.left_pane.show_files()
+    workspace.left_pane.open_managed_file(other.id)
+    workspace.side_by_side_button.click()
+    assert workspace.right_pane.mode == "files"
+    assert workspace.right_pane.current_file_id is None
+    assert workspace.active_question_set_id == sheet.id
+
+
+def test_navigation_restores_comparison_and_restart_defers_second_pdf(
+    qtbot, tracking_service, library_service, application_paths, pdf_factory
+):
+    sheet, leaves, main, refs = _create_ready_managed_set(
+        tracking_service, library_service, application_paths, pdf_factory, references=("Keys", "Hints")
+    )
+    window = MainWindow(application_paths, tracking_service, library_service)
+    qtbot.addWidget(window)
+    window.show()
+    window.show_marking(sheet.id, leaves[1].id)
+    workspace = window.centralWidget()
+    workspace.side_by_side_button.click()
+    workspace.right_pane.open_managed_file(refs[1].id)
+    window.show_home()
+    window.navigate(-1)
+    restored = window.centralWidget()
+    assert restored.side_by_side
+    assert restored.document_ids == (main.id, refs[1].id)
+    assert restored.selected_question_id == leaves[1].id
+    window.close()
+    reopened = MainWindow(application_paths, tracking_service, library_service)
+    qtbot.addWidget(reopened)
+    reopened.show()
+    reopened.bar.buttons["Marking"].click()
+    resumed = reopened.centralWidget()
+    assert not resumed.side_by_side
+    assert resumed.left_pane.current_file_id == main.id
+    assert resumed.right_pane.current_file_id is None
+    assert resumed.selected_question_id == leaves[1].id
+    resumed.side_by_side_button.click()
+    assert resumed.right_pane.current_file_id == refs[1].id
+
+
+def test_narrow_pair_keeps_tools_visible_and_preserves_pdf_state(
+    qtbot, tracking_service, library_service, application_paths, pdf_factory,
+):
+    sheet, leaves, main, solutions = _create_ready_managed_set(
+        tracking_service, library_service, application_paths, pdf_factory
+    )
+    window = MainWindow(application_paths, tracking_service, library_service)
+    qtbot.addWidget(window)
+    window.resize(540, 610)
+    window.show_marking(sheet.id, leaves[-1].id)
+    window.show()
+    workspace = window.centralWidget()
+    workspace.side_by_side_button.click()
+    _wait_pdf_ready(qtbot, workspace)
+    left, right = workspace.left_pane, workspace.right_pane
+    for pane in (left, right):
+        qtbot.waitUntil(lambda: pane.find_button.y() < pane.page_spin.y())
+        qtbot.waitUntil(lambda: pane.toolbar_scroll.horizontalScrollBar().maximum() == 0)
+        assert pane.more_button.isVisible()
+        assert pane.fit_width_action.isVisible()
+    left.next_page()
+    qtbot.waitUntil(lambda: left.current_page == 1)
+    right.show_find()
+    right.search_edit.setText("page")
+    window.resize(1280, 680)
+    qtbot.waitUntil(lambda: abs(left.find_button.y() - left.page_spin.y()) < 8)
+    assert right.search_edit.text() == "page"
+    assert left.current_page == 1
+    assert workspace.selected_question_id == leaves[-1].id
+    assert workspace.document_ids == (main.id, solutions[0].id)

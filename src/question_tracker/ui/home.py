@@ -3,22 +3,23 @@ from __future__ import annotations
 from collections.abc import Callable
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtGui import QAction
 from PySide6.QtWidgets import (
     QDialog,
     QFileDialog,
     QFrame,
-    QGroupBox,
     QHBoxLayout,
     QInputDialog,
     QLabel,
     QLayout,
+    QLineEdit,
     QListWidget,
     QListWidgetItem,
     QMessageBox,
     QPushButton,
     QScrollArea,
-    QSplitter,
+    QMenu, QTabWidget, QToolButton, QSizePolicy,
     QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
@@ -45,66 +46,20 @@ from question_tracker.ui.file_recovery import confirm_pdf_replacement
 from question_tracker.ui.reference_dialog import ReferenceDialog
 from question_tracker.ui.layout_spacing import (
     PAGE_MARGIN,
-    SECTION_SPACING,
     compact_layout,
 )
 from question_tracker.ui.pdf_pane import ManagedPdfBrowser
 from question_tracker.ui.question_editor import QuestionEditorDialog
 from question_tracker.ui.preferences import UiPreferences
 from question_tracker.application.module_group_service import ModuleGroupService, ModuleGroupError
-from question_tracker.ui.flow_layout import FlowLayout
-from question_tracker.ui.module_organisation import ModuleDropArea, ModuleDragHandle
-
-
-class ModuleCard(QPushButton):
-    """Compact clickable summary for one managed-library module."""
-
-    def __init__(
-        self,
-        summary: ModuleSummary,
-        open_tracker: Callable[[str], None] | None,
-        parent: QWidget | None = None,
-    ) -> None:
-        sheets = summary.problem_sheets
-        papers = summary.past_papers
-        text = (
-            f"{summary.module.module_name}\n"
-            f"{summary.module.year_name}\n"
-            f"Problem Sheets: {sheets.complete} / {sheets.total} attempted"
-            f"\n  {sheets.mastered} mastered\n"
-            f"Past Papers: {papers.complete} / {papers.total} attempted"
-            f"\n  {papers.mastered} mastered"
-        )
-        if summary.needs_setup_count:
-            text += f"\nNeeds setup: {summary.needs_setup_count}"
-        super().__init__(text, parent)
-        self.summary = summary
-        self.setObjectName("moduleCard")
-        self.setProperty("yearName", summary.module.year_name)
-        self.setProperty("moduleName", summary.module.module_name)
-        self.setMinimumWidth(270)
-        self.setMaximumWidth(330)
-        self.setStyleSheet("QPushButton#moduleCard { text-align: left; padding: 8px; }")
-        self.setToolTip(
-            "Open this module in Question Tracker"
-            if summary.first_ready_question_set_id is not None
-            else "Set up at least one question set to open this module in Tracker"
-        )
-        enabled = (
-            open_tracker is not None
-            and summary.first_ready_question_set_id is not None
-        )
-        self.setEnabled(enabled)
-        if enabled:
-            self.clicked.connect(
-                lambda checked=False: open_tracker(
-                    summary.first_ready_question_set_id
-                )
-            )
+from question_tracker.ui.shell import NameDisclosure
+from question_tracker.ui.module_organisation import ModuleDropArea, ModuleRow
 
 
 class HomeScreen(QWidget):
-    """Home dashboard for module progress and managed-library organisation."""
+    """The module directory and the library tools hosted by the shell."""
+    library_requested = Signal(int)
+    structure_changed = Signal()
 
     def __init__(
         self,
@@ -113,7 +68,6 @@ class HomeScreen(QWidget):
         parent: QWidget | None = None,
         *,
         open_tracker: Callable[[str], None] | None = None,
-        open_review: Callable[[], None] | None = None,
         open_marking: Callable[[str | None], None] | None = None,
         open_file_marking: Callable[[str], None] | None = None,
         library_service: LibraryService | None = None,
@@ -132,44 +86,22 @@ class HomeScreen(QWidget):
             service.database, paths.managed_library_root
         )
         self.snapshot = HomeSnapshot((), (), ())
-        self.module_cards: dict[tuple[str, str], ModuleCard] = {}
+        self.module_cards: dict[tuple[str, str], ModuleRow] = {}
+        self.refresh_action = QAction("Refresh library", self)
+        self.refresh_action.triggered.connect(self.refresh)
+        self.marking_action = QAction("New marking workspace", self)
+        self.marking_action.setEnabled(open_marking is not None)
+        self.marking_action.triggered.connect(lambda: open_marking(None))
 
         heading = QLabel("Question Tracker")
         heading.setObjectName("homeHeading")
-        heading.setStyleSheet("font-size: 22px; font-weight: bold;")
-        self.generic_marking_button = QPushButton("Open Marking")
-        self.generic_marking_button.setObjectName("openGenericMarkingButton")
-        self.generic_marking_button.setEnabled(open_marking is not None)
-        if open_marking is not None:
-            self.generic_marking_button.clicked.connect(
-                lambda checked=False: open_marking(None)
-            )
-        self.refresh_button = QPushButton("Refresh Library")
-        self.refresh_button.setObjectName("refreshHomeButton")
-        self.refresh_button.clicked.connect(self.refresh)
-        header = QHBoxLayout()
-        header.addWidget(heading)
-        header.addStretch()
-        self.review_button = QPushButton("Statistics / Review")
-        self.review_button.setObjectName("openStatisticsReviewButton")
-        self.review_button.setEnabled(open_review is not None)
-        if open_review is not None:
-            self.review_button.clicked.connect(lambda checked=False: open_review())
-        header.addWidget(self.review_button)
-        header.addWidget(self.generic_marking_button)
-        header.addWidget(self.refresh_button)
-
-        library_path = QLabel(f"Managed library: {paths.managed_library_root}")
-        library_path.setWordWrap(True)
-
         self.module_container = QWidget()
+        self.module_container.setMaximumWidth(760)
         self.module_card_layout = QVBoxLayout(self.module_container)
         self.module_card_layout.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
         compact_layout(self.module_card_layout)
-        self.module_card_layout.setSpacing(SECTION_SPACING)
         self.module_card_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
         self.module_scroll = QScrollArea()
-        self.module_scroll.setObjectName("moduleCardScroll")
         self.module_scroll.setWidgetResizable(True)
         self.module_scroll.setHorizontalScrollBarPolicy(
             Qt.ScrollBarPolicy.ScrollBarAlwaysOff
@@ -178,6 +110,14 @@ class HomeScreen(QWidget):
             Qt.ScrollBarPolicy.ScrollBarAsNeeded
         )
         self.module_scroll.setWidget(self.module_container)
+        self.module_scroll.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+        self.module_scroll.setObjectName("moduleDirectory")
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(self.module_scroll)
+        self.module_card_layout.setContentsMargins(24, 28, 24, 32)
+        self.module_card_layout.setSpacing(12)
+        self.module_card_layout.addWidget(heading)
         self.module_scroll.setFrameShape(QFrame.Shape.NoFrame)
 
         self.library_browser = ManagedPdfBrowser(
@@ -191,7 +131,9 @@ class HomeScreen(QWidget):
         self.library_browser.file_activated.connect(self._open_browser_file_marking)
         self.selected_file_label = QLabel("Select a managed PDF")
         self.selected_file_label.setObjectName("homeSelectedFileLabel")
+        self.selected_file_label.setTextFormat(Qt.TextFormat.PlainText)
         self.selected_file_label.setWordWrap(True)
+        self.selected_file_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.quick_tracker_button = QPushButton("Open Question Tracker")
         self.quick_tracker_button.setObjectName("homeBrowserTrackerButton")
         self.quick_tracker_button.clicked.connect(self._open_browser_file_tracker)
@@ -209,7 +151,7 @@ class HomeScreen(QWidget):
         self.references_button = QPushButton("Manage References...")
         self.references_button.setObjectName("homeManageReferencesButton")
         self.references_button.clicked.connect(self._manage_references)
-        browser_actions = QHBoxLayout()
+        browser_actions = QVBoxLayout()
         for button in (
             self.quick_tracker_button,
             self.quick_marking_button,
@@ -218,26 +160,36 @@ class HomeScreen(QWidget):
             self.references_button,
         ):
             browser_actions.addWidget(button)
-        browser_actions.addStretch()
-        browser_group = QGroupBox("Managed library")
+        browser_group = QWidget()
         browser_layout = QVBoxLayout(browser_group)
-        browser_layout.addWidget(self.library_browser)
+        path = QLineEdit(str(paths.managed_library_root))
+        path.setObjectName("libraryPath")
+        path.setAccessibleName("Managed library path")
+        path.setReadOnly(True)
+        path.setToolTip(path.text())
+        path.setCursorPosition(len(path.text()))
+        browser_layout.addWidget(path)
+        browser_layout.addWidget(self.library_browser, 1)
         browser_layout.addWidget(self.selected_file_label)
         browser_layout.addLayout(browser_actions)
 
         self.needs_setup_tree = QTreeWidget()
         self.needs_setup_tree.setObjectName("needsSetupTree")
         self.needs_setup_tree.setColumnCount(5)
+        self.needs_setup_tree.setRootIsDecorated(False)
+        self.needs_setup_tree.header().setStretchLastSection(False)
+        self.needs_setup_tree.itemDoubleClicked.connect(self._setup_item)
         self.needs_setup_tree.setHeaderLabels(
             ("Year", "Module", "Document", "Type / status", "")
         )
-        needs_group = QGroupBox("Needs Setup")
+        needs_group = QWidget()
         needs_layout = QVBoxLayout(needs_group)
         needs_layout.addWidget(self.needs_setup_tree)
 
         # Keep the existing all-set selector as a compact navigation convenience.
         self.question_set_list = QListWidget()
         self.question_set_list.setObjectName("questionSetList")
+        self.question_set_list.setWordWrap(True)
         self.question_set_list.itemDoubleClicked.connect(self._open_item)
         self.open_button = QPushButton("Open selected")
         self.open_button.setObjectName("openQuestionSetButton")
@@ -247,7 +199,7 @@ class HomeScreen(QWidget):
         self.marking_button.setEnabled(open_marking is not None)
         if open_marking is not None:
             self.marking_button.clicked.connect(self.open_marking_workspace)
-        all_sets_group = QGroupBox("All question sets")
+        all_sets_group = QWidget()
         all_sets_layout = QVBoxLayout(all_sets_group)
         all_sets_layout.addWidget(self.question_set_list)
         all_sets_actions = QHBoxLayout()
@@ -256,88 +208,42 @@ class HomeScreen(QWidget):
         all_sets_actions.addStretch()
         all_sets_layout.addLayout(all_sets_actions)
 
-        right_column = QSplitter(Qt.Orientation.Vertical)
-        right_column.setObjectName('homeRightSplitter')
-        right_column.addWidget(needs_group)
-        right_column.addWidget(all_sets_group)
-        content_splitter = QSplitter(Qt.Orientation.Horizontal)
-        content_splitter.setObjectName("homeContentSplitter")
-        content_splitter.addWidget(browser_group)
-        content_splitter.addWidget(right_column)
-        content_splitter.setSizes((700, 400))
-
-        self.add_problem_sheet_button = QPushButton("Add Problem Sheet")
-        self.add_problem_sheet_button.setObjectName("addProblemSheetButton")
-        self.add_problem_sheet_button.clicked.connect(
-            lambda: self._open_import_dialog(DocumentType.PROBLEM_SHEET)
-        )
-        self.add_solution_button = QPushButton("Add Solution")
-        self.add_solution_button.setObjectName("addSolutionButton")
-        self.add_solution_button.clicked.connect(
-            lambda: self._open_import_dialog(DocumentType.SOLUTION)
-        )
-        self.add_past_paper_button = QPushButton("Add Past Paper")
-        self.add_past_paper_button.setObjectName("addPastPaperButton")
-        self.add_past_paper_button.clicked.connect(
-            lambda: self._open_import_dialog(DocumentType.PAST_PAPER)
-        )
-        self.create_year_button = QPushButton("Create Year...")
-        self.create_year_button.setObjectName("createYearButton")
-        self.create_year_button.clicked.connect(self._create_year)
-        self.create_module_button = QPushButton("Create Module...")
-        self.create_module_button.setObjectName("createModuleButton")
-        self.create_module_button.clicked.connect(self._create_module)
-        import_actions = QHBoxLayout()
-        import_actions.addWidget(QLabel("Import PDF:"))
-        for button in (
-            self.add_problem_sheet_button,
-            self.add_solution_button,
-            self.add_past_paper_button,
-        ):
-            import_actions.addWidget(button)
-        import_actions.addStretch()
-        import_actions.addWidget(QLabel("Create:"))
-        import_actions.addWidget(self.create_year_button)
-        import_actions.addWidget(self.create_module_button)
-        import_group = QGroupBox("Add to managed library")
-        import_layout = QVBoxLayout(import_group)
-        import_layout.addLayout(import_actions)
-
-        layout = QVBoxLayout(self)
-        layout.addLayout(header)
-        layout.addWidget(library_path)
-        modules_heading = QLabel("Modules / progress")
-        heading_font = modules_heading.font()
-        heading_font.setBold(True)
-        modules_heading.setFont(heading_font)
-        layout.addWidget(modules_heading)
-        panels = QSplitter(Qt.Orientation.Vertical)
-        panels.setObjectName('homePanelsSplitter')
-        panels.addWidget(self.module_scroll)
-        panels.addWidget(content_splitter)
-        panels.setStretchFactor(0, 0)
-        panels.setStretchFactor(1, 1)
-        layout.addWidget(panels, 1)
-        layout.addWidget(import_group)
-
-        for group in (browser_group, needs_group, all_sets_group, import_group):
-            group.setFlat(True)
+        self.library_tabs = QTabWidget(self)
+        self.library_tabs.setObjectName("libraryTabs")
+        self.library_tabs.hide()
+        self.library_tabs.addTab(browser_group, "Files")
+        self.library_tabs.addTab(needs_group, "Needs setup")
+        self.library_tabs.addTab(all_sets_group, "All sets")
+        for group in (browser_group, needs_group, all_sets_group):
             compact_layout(group.layout(), margin=PAGE_MARGIN)
-        for row in (header, browser_actions, all_sets_actions, import_actions):
+        for row in (browser_actions, all_sets_actions):
             compact_layout(row)
-        compact_layout(layout, margin=PAGE_MARGIN)
-        layout.setSpacing(SECTION_SPACING)
         for tree in (self.library_browser, self.needs_setup_tree):
             tree.setAlternatingRowColors(True)
             tree.setFrameShape(QFrame.Shape.NoFrame)
         self.question_set_list.setFrameShape(QFrame.Shape.NoFrame)
 
+        self.import_actions = {}
+        for kind in (DocumentType.PROBLEM_SHEET, DocumentType.SOLUTION, DocumentType.PAST_PAPER):
+            action = QAction(kind.value.replace("_", " ").title() + "…", self)
+            action.triggered.connect(lambda checked=False, k=kind: self._open_import_dialog(k))
+            self.import_actions[kind] = action
+        self.create_year_action = QAction("New year…", self)
+        self.create_year_action.triggered.connect(self._create_year)
+        self.create_module_action = QAction("New module…", self)
+        self.create_module_action.triggered.connect(self._create_module)
+        self.create_group_action = QAction("New group…", self)
+        self.create_group_action.triggered.connect(self._choose_group_year)
         self.refresh()
-        self.preferences.bind_splitter(content_splitter, 'home/content', (700, 400))
-        self.preferences.bind_splitter(right_column, 'home/right', (350, 170))
-        self.preferences.bind_splitter(
-            panels, 'home/panels', (self.module_scroll.minimumHeight(), 520)
-        )
+
+    def _choose_group_year(self):
+        years = list(self.snapshot.years)
+        if not years:
+            QMessageBox.information(self, "New group", "Create a year first.")
+            return
+        year, ok = QInputDialog.getItem(self, "New group", "Year", years, editable=False)
+        if ok:
+            self._create_module_group(year)
 
     def refresh(self) -> None:
         selected_id = self._selected_question_set_id()
@@ -378,82 +284,139 @@ class HomeScreen(QWidget):
             self.open_marking(self._selected_question_set_id())
 
     def _populate_module_cards(self) -> None:
-        while self.module_card_layout.count():
-            item = self.module_card_layout.takeAt(0)
-            if item.widget() is not None:
-                item.widget().hide()
-                item.widget().deleteLater()
+        while self.module_card_layout.count() > 1:
+            widget = self.module_card_layout.takeAt(1).widget()
+            widget.hide()
+            widget.deleteLater()
         self.module_cards = {}
         self.module_sections = {}
         groups, assignments = self.module_groups.snapshot()
         years = set(self.snapshot.years) | {s.module.year_name for s in self.snapshot.modules}
+        if not years:
+            hint = QLabel("Create a year from the File menu to start organising your modules.")
+            hint.setWordWrap(True)
+            self.module_card_layout.addWidget(hint)
         for year in sorted(years, key=str.casefold):
-            year_widget = QWidget()
-            year_widget.setProperty("yearName", year)
-            year_layout = QVBoxLayout(year_widget)
-            compact_layout(year_layout)
-            heading_row = QHBoxLayout()
-            heading = QLabel(year or "Other")
-            heading.setObjectName("moduleYearHeading")
-            font = heading.font()
-            font.setBold(True)
-            heading.setFont(font)
-            heading_row.addWidget(heading)
-            heading_row.addStretch()
-            create = QPushButton("+ New Group")
-            create.clicked.connect(lambda checked=False, y=year: self._create_module_group(y))
-            heading_row.addWidget(create)
-            year_layout.addLayout(heading_row)
-            year_groups = [group for group in groups if group.year_key == year.casefold()]
-            summaries = [s for s in self.snapshot.modules if s.module.year_name == year]
+            section = QWidget()
+            layout = QVBoxLayout(section)
+            compact_layout(layout)
+            contents = QWidget(section)
+            body = QVBoxLayout(contents)
+            body.setContentsMargins(16, 0, 0, 0)
+            body.setSpacing(4)
+            key = year.casefold().encode().hex() or "other"
+            heading = self._disclosure(year or "Other", contents, "year/" + key, "moduleYearHeading")
+            self._group_menu(heading, year)
+            layout.addWidget(heading)
+            layout.addWidget(contents)
+            year_groups = [g for g in groups if g.year_key == year.casefold()]
+            summaries = sorted((s for s in self.snapshot.modules if s.module.year_name == year),
+                               key=lambda s: s.module.module_name.casefold())
             for group in [*year_groups, None]:
                 group_id = group.id if group else None
                 area = ModuleDropArea(year, group_id)
                 area.module_dropped.connect(self._assign_module_group)
                 self.module_sections[(year, group_id)] = area
-                section_layout = QVBoxLayout(area)
-                compact_layout(section_layout)
-                row = QHBoxLayout()
-                if group or year_groups:
-                    row.addWidget(QLabel(group.name if group else "Ungrouped"))
-                row.addStretch()
-                if group:
-                    rename = QPushButton("Rename…")
-                    rename.clicked.connect(lambda checked=False, g=group: self._rename_module_group(g))
-                    delete = QPushButton("Delete…")
-                    delete.clicked.connect(lambda checked=False, g=group: self._delete_module_group(g))
-                    row.addWidget(rename)
-                    row.addWidget(delete)
-                section_layout.addLayout(row)
-                cards = QWidget()
-                flow = FlowLayout(cards)
+                column = QVBoxLayout(area)
+                compact_layout(column)
+                rows = QWidget(area)
+                items = QVBoxLayout(rows)
+                items.setContentsMargins(16 if year_groups else 0, 0, 0, 0)
+                items.setSpacing(1)
+                if year_groups:
+                    title = group.name if group else "Ungrouped"
+                    toggle = self._disclosure(title, rows, "group/" + (group_id or key), "moduleGroupHeading")
+                    self._group_menu(toggle, year, group)
+                    column.addWidget(toggle)
                 for summary in summaries:
-                    key = (summary.module.year_name, summary.module.module_name)
-                    assigned = assignments.get(tuple(part.casefold() for part in key))
-                    if assigned != group_id:
+                    module = summary.module
+                    if assignments.get((year.casefold(), module.module_name.casefold())) != group_id:
                         continue
-                    wrapper = QWidget()
-                    wrapper.setMinimumWidth(270)
-                    wrapper.setMaximumWidth(330)
-                    card_layout = QVBoxLayout(wrapper)
-                    compact_layout(card_layout)
-                    card_layout.addWidget(ModuleDragHandle(summary.module))
-                    card = ModuleCard(summary, self.open_tracker)
-                    self.module_cards[key] = card
-                    card_layout.addWidget(card)
-                    flow.addWidget(wrapper)
-                if not flow.count():
-                    section_layout.addWidget(QLabel("Drop modules here" if group or year_groups else "No modules yet"))
-                section_layout.addWidget(cards)
-                year_layout.addWidget(area)
-            self.module_card_layout.addWidget(year_widget)
-            # Include new widgets in height-for-width calculations immediately.
-            year_widget.show()
-        # Scroll vertically as years/groups grow; never force all rows into the
-        # splitter minimum. Keep enough viewport height for a usable card.
-        card_height = max((card.sizeHint().height() for card in self.module_cards.values()), default=80)
-        self.module_scroll.setMinimumHeight(card_height + 60)
+                    row = self._module_row(summary, year_groups)
+                    self.module_cards[(year, module.module_name)] = row
+                    items.addWidget(row)
+                if not summaries and not year_groups:
+                    items.addWidget(QLabel("No modules yet"))
+                column.addWidget(rows)
+                body.addWidget(area)
+            self.module_card_layout.addWidget(section)
         self.module_container.updateGeometry()
+
+    def _disclosure(self, title, contents, key, name):
+        button = NameDisclosure()
+        button.setMinimumWidth(1)
+        button.setToolTip(title)
+        button.setObjectName(name)
+        button.setText(title.replace("&", "&&"))
+        button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        button.setCursor(Qt.CursorShape.PointingHandCursor)
+        button.setCheckable(True)
+        setting = "ui/v1/home/" + key
+        def display(expanded):
+            button.setArrowType(Qt.ArrowType.DownArrow if expanded else Qt.ArrowType.RightArrow)
+            contents.setVisible(expanded)
+        button.setChecked(self.preferences.settings.value(setting, True, type=bool))
+        display(button.isChecked())
+        button.toggled.connect(display)
+        button.toggled.connect(lambda value: self.preferences.settings.setValue(setting, value))
+        return button
+
+    def _group_menu(self, button, year, group=None):
+        menu = QMenu(button)
+        menu.addAction("New group…", lambda: self._create_module_group(year))
+        menu.addAction(self.create_module_action)
+        if group:
+            menu.addSeparator()
+            menu.addAction("Rename group…", lambda: self._rename_module_group(group))
+            menu.addAction("Delete group…", lambda: self._delete_module_group(group))
+        button.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        button.customContextMenuRequested.connect(lambda pos: menu.popup(button.mapToGlobal(pos)))
+
+    def _module_row(self, summary: ModuleSummary, groups):
+        module = summary.module
+        row = ModuleRow(module)
+        row.summary = summary
+        sheets, papers = summary.problem_sheets, summary.past_papers
+        row.setToolTip(
+            f"{module.module_name}\nProblem Sheets: {sheets.complete} / {sheets.total} attempted · {sheets.mastered} mastered\n"
+            f"Past Papers: {papers.complete} / {papers.total} attempted · {papers.mastered} mastered\n"
+            f"Needs setup: {summary.needs_setup_count}"
+        )
+        def activate():
+            ready = summary.first_ready_question_set_id
+            if ready and self.open_tracker:
+                self.open_tracker(ready)
+            elif summary.needs_setup_count:
+                for index, item in enumerate(self.snapshot.needs_setup):
+                    if item.module == module:
+                        self.needs_setup_tree.setCurrentItem(self.needs_setup_tree.topLevelItem(index))
+                        break
+                self.library_requested.emit(1)
+            else:
+                browse()
+
+        def browse():
+            folder = self.library_browser.folder_item((module.year_name, module.module_name))
+            if folder:
+                folder.setExpanded(True)
+                self.library_browser.setCurrentItem(folder)
+            self.library_requested.emit(0)
+
+        row.clicked.connect(activate)
+        menu = QMenu(row)
+        menu.addAction("Open module", activate)
+        menu.addAction("Show in library", browse)
+        if groups:
+            move = menu.addMenu("Move to group")
+            for group in [*groups, None]:
+                target = group.id if group else None
+                move.addAction(group.name if group else "Ungrouped",
+                               lambda checked=False, g=target: self._assign_module_group(module, g))
+        menu.addAction("New group…", lambda: self._create_module_group(module.year_name))
+        row.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        row.customContextMenuRequested.connect(lambda pos: menu.popup(row.mapToGlobal(pos)))
+        return row
 
     def _create_module_group(self, year: str) -> None:
         name, accepted = QInputDialog.getText(self, "New Group", "Group name:")
@@ -489,6 +452,9 @@ class HomeScreen(QWidget):
         # Complete drag/drop or button callbacks before retiring their widgets.
         QTimer.singleShot(0, self, self._populate_module_cards)
 
+    def _setup_item(self, item, column):
+        self._edit_question_set(item.data(0, Qt.ItemDataRole.UserRole))
+
     def _populate_needs_setup(self) -> None:
         self.needs_setup_tree.clear()
         for setup_item in self.snapshot.needs_setup:
@@ -505,6 +471,8 @@ class HomeScreen(QWidget):
                 ]
             )
             item.setData(0, Qt.ItemDataRole.UserRole, question_set.id)
+            for column in range(4):
+                item.setToolTip(column, item.text(column))
             self.needs_setup_tree.addTopLevelItem(item)
             button = QPushButton("Set Up")
             button.setObjectName(f"setupQuestionSet-{question_set.id}")
@@ -515,8 +483,14 @@ class HomeScreen(QWidget):
                 )
             )
             self.needs_setup_tree.setItemWidget(item, 4, button)
+        # Keep setup reachable at the dock's narrowest width.
+        header = self.needs_setup_tree.header()
+        header.moveSection(header.visualIndex(4), 0)
+        header.moveSection(header.visualIndex(2), 1)
+        self.needs_setup_tree.setColumnWidth(4, 78)
         self.needs_setup_tree.resizeColumnToContents(0)
         self.needs_setup_tree.resizeColumnToContents(1)
+        self.needs_setup_tree.resizeColumnToContents(2)
         self.needs_setup_tree.resizeColumnToContents(3)
 
     def _populate_question_sets(self, selected_id: str | None) -> None:
@@ -548,6 +522,7 @@ class HomeScreen(QWidget):
                 f"{context}{question_set.display_name} — {kind} — {state}{missing}"
             )
             item.setData(Qt.ItemDataRole.UserRole, question_set.id)
+            item.setToolTip(item.text())
             self.question_set_list.addItem(item)
             if question_set.id == selected_id:
                 selected_item = item
@@ -581,6 +556,7 @@ class HomeScreen(QWidget):
         )
         self.quick_replace_button.setEnabled(managed_file is not None)
         if managed_file is None:
+            self.selected_file_label.setToolTip("")
             self.selected_file_label.setText("Select a managed PDF")
             return
         status = (
@@ -588,9 +564,8 @@ class HomeScreen(QWidget):
             if managed_file.availability is FileAvailability.MISSING
             else "Present"
         )
-        self.selected_file_label.setText(
-            f"{managed_file.relative_path.as_posix()} — {status}"
-        )
+        self.selected_file_label.setText(f"{managed_file.relative_path.name} — {status}")
+        self.selected_file_label.setToolTip(managed_file.relative_path.as_posix())
         self.quick_setup_button.setText(
             "Set Up"
             if question_set is not None
@@ -694,6 +669,7 @@ class HomeScreen(QWidget):
         editor = QuestionEditorDialog(self.service, question_set_id, self)
         editor.exec()
         self.refresh()
+        self.structure_changed.emit()
 
     def _open_item(self, item: QListWidgetItem) -> None:
         self.question_set_list.setCurrentItem(item)

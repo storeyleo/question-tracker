@@ -323,9 +323,9 @@ def test_backup_failure_does_not_prevent_startup(tmp_path, monkeypatch):
     monkeypatch.setattr(app.ApplicationPaths, "default", lambda: paths)
     monkeypatch.setattr(app.QCoreApplication, "setOrganizationName", lambda *args: None)
     monkeypatch.setattr(app.QCoreApplication, "setApplicationName", lambda *args: None)
-    monkeypatch.setattr(app, "QApplication", lambda *args: SimpleNamespace(exec=lambda: 0))
+    monkeypatch.setattr(app, "QApplication", lambda *args: SimpleNamespace(exec=lambda: 0, setStyle=lambda name: None))
     launched = []
-    monkeypatch.setattr(app, "MainWindow", lambda *args: SimpleNamespace(show=lambda: launched.append(True)))
+    monkeypatch.setattr(app, "MainWindow", lambda *args, **kwargs: SimpleNamespace(show=lambda: launched.append(True)))
     def fail(*args):
         raise PermissionError("backup folder unavailable")
     monkeypatch.setattr(Database, "backup_to", fail)
