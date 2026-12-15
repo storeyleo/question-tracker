@@ -63,13 +63,16 @@ def test_topic_rows_and_spans_stay_aligned_across_zoom(
             assert band.font().pixelSize() == round(tracker.TRACKER_METRICS.topic_text_size * zoom / tracker.DEFAULT_ZOOM_PERCENT)
             assert band.sizePolicy().horizontalPolicy() == QSizePolicy.Policy.Ignored
         for span in before.hierarchy_headings:
+            if span.depth and span.is_leaf:
+                assert span.question.id not in screen.hierarchy_headings
+                continue
             heading = screen.hierarchy_headings[span.question.id]
             assert grid.getItemPosition(grid.indexOf(heading)) == (
                 3 + span.depth, span.start_column, 1, span.end_column - span.start_column + 1,
             )
         cells = [screen.question_cells[leaf.id] for leaf in leaves]
         for index, cell in enumerate(cells):
-            assert grid.getItemPosition(grid.indexOf(cell)) == (5, index, 1, 1)
+            assert grid.getItemPosition(grid.indexOf(cell)) == (4, index, 1, 1)
         assert len({cell.attempt_stack.mapTo(content, QPoint()).y() for cell in cells}) == 1
         assert build_tracker_snapshot(tracking_service, question_set.id) == before
         assert tracking_service.list_topics(question_set.id) == saved_topics

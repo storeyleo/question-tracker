@@ -12,12 +12,13 @@ if TYPE_CHECKING:
 @dataclass(frozen=True, slots=True)
 class TrackerAppearance:
     question_box_size: int = 50
-    horizontal_question_spacing: int = 4
+    horizontal_question_spacing: int = 2
     attempt_stack_offset: int = 4
     hierarchy_heading_text_size: int = 10
     hierarchy_line_thickness: int = 1
     label_text_size: int = 10
     label_text_colour: str = "#202124"
+    letter_text_size: int = 10
 
 
 DEFAULT_APPEARANCE = TrackerAppearance()
@@ -28,6 +29,7 @@ _BOUNDS = {
     "horizontal_question_spacing": (0, 128),
     "attempt_stack_offset": (0, 64),
     "hierarchy_heading_text_size": (1, 96),
+    "letter_text_size": (1, 96),
     "hierarchy_line_thickness": (1, 16),
     "label_text_size": (6, 32),
 }

@@ -3,8 +3,8 @@ from __future__ import annotations
 from collections import defaultdict
 from collections.abc import Callable
 
-from PySide6.QtCore import QSignalBlocker, Qt
-from PySide6.QtGui import QAction, QColor
+from PySide6.QtCore import QSignalBlocker, QTimer, Qt
+from PySide6.QtGui import QAction, QColor, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -29,11 +29,13 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from question_tracker.application.library_service import LibraryService
 from question_tracker.application.tracking_service import (
     TrackingError,
     TrackingService,
     ValidationError,
 )
+from question_tracker.domain.library import FileRole
 from question_tracker.domain.questions import (
     Question,
     QuestionStructureError,
@@ -42,6 +44,8 @@ from question_tracker.domain.questions import (
 from question_tracker.domain.tracking import NoteConflictPolicy, SetupState, Topic
 from question_tracker.ui.colours import contrasting_text_colour
 from question_tracker.ui.dialogs import dialog_layout, divider, form_layout, heading, hint, primary, swatch
+from question_tracker.ui.pdf_pane import PdfPane
+from question_tracker.ui.question_grid import QuestionGrid
 from question_tracker.ui.quick_builder import QuickBuilderDialog
 
 
@@ -53,6 +57,8 @@ class QuestionEditorDialog(QDialog):
         service: TrackingService,
         question_set_id: str,
         parent: QWidget | None = None,
+        *,
+        library_service: LibraryService | None = None,
     ) -> None:
         super().__init__(parent)
         self.service = service
@@ -94,13 +100,13 @@ class QuestionEditorDialog(QDialog):
         )
 
         question_buttons = QGridLayout()
-        self.add_root_button = self._button("Add root", "addRootButton", self._add_root)
-        self.add_sibling_button = self._button(
-            "Add sibling", "addSiblingButton", self._add_sibling
-        )
-        self.add_child_button = self._button(
-            "Add child", "addChildButton", self._add_child
-        )
+        self.manual_button = QPushButton("Manual")
+        self.manual_button.setAutoDefault(False)
+        manual = QMenu(self.manual_button)
+        self.manual_button.setMenu(manual)
+        self.add_root_action = manual.addAction("Add root…", self._add_root)
+        self.add_sibling_action = manual.addAction("Add sibling…", self._add_sibling)
+        self.add_child_action = manual.addAction("Add child…", self._add_child)
         self.rename_button = self._button("Rename", "renameQuestionButton", self._rename)
         self.move_up_button = self._button("Move up", "moveQuestionUpButton", self._move_up)
         self.move_down_button = self._button(
@@ -112,9 +118,7 @@ class QuestionEditorDialog(QDialog):
         self.delete_button = self._button("Delete", "deleteQuestionButton", self._delete)
         for index, button in enumerate(
             (
-                self.add_root_button,
-                self.add_sibling_button,
-                self.add_child_button,
+                self.manual_button,
                 self.rename_button,
                 self.move_up_button,
                 self.move_down_button,
@@ -122,7 +126,7 @@ class QuestionEditorDialog(QDialog):
                 self.delete_button,
             )
         ):
-            question_buttons.addWidget(button, index // 4, index % 4)
+            question_buttons.addWidget(button, index // 3, index % 3)
 
         left = QWidget()
         left_layout = QVBoxLayout(left)
@@ -131,11 +135,31 @@ class QuestionEditorDialog(QDialog):
             "Quick builder…", "quickBuilderButton", self._quick_build
         )
         structure_tools = QHBoxLayout()
-        structure_tools.addWidget(heading("Questions"))
+        self.grid_button = QPushButton("Add questions")
+        self.grid_button.setAutoDefault(False)
+        self.grid_button.setCheckable(True)
+        self.grid_button.setChecked(True)
+        structure_tools.addWidget(self.grid_button)
         structure_tools.addStretch()
         structure_tools.addWidget(self.quick_builder_button)
         left_layout.addLayout(structure_tools)
-        left_layout.addWidget(self.question_tree, 1)
+        self.question_grid = QuestionGrid()
+        self.grid_hint = hint(QuestionGrid.guidance)
+        self.question_grid.status.connect(self.grid_hint.setText)
+        self.question_grid.requested.connect(self._add_grid_questions)
+        self.grid_button.toggled.connect(self.question_grid.setVisible)
+        self.grid_button.toggled.connect(self.grid_hint.setVisible)
+        self.grid_button.toggled.connect(
+            lambda visible: self.question_tree.setVisible(bool(self._questions) or not visible)
+        )
+        left_layout.addWidget(self.grid_hint)
+        self.structure_splitter = QSplitter(Qt.Orientation.Vertical)
+        self.structure_splitter.setChildrenCollapsible(False)
+        self.structure_splitter.setHandleWidth(6)
+        self.structure_splitter.addWidget(self.question_grid)
+        self.structure_splitter.addWidget(self.question_tree)
+        self.structure_splitter.setSizes([200, 200])
+        left_layout.addWidget(self.structure_splitter, 1)
         left_layout.addLayout(question_buttons)
         self.reset_button = QPushButton("Reset")
         self.reset_button.setObjectName("resetQuestionSetButton")
@@ -237,14 +261,79 @@ class QuestionEditorDialog(QDialog):
         final_buttons.addWidget(self.finish_setup_button)
 
         layout = dialog_layout(self, "Question setup")
-        layout.addLayout(metadata)
-        layout.addWidget(divider())
-        layout.addWidget(splitter, 1)
+        editor = QWidget()
+        editor_layout = QVBoxLayout(editor)
+        editor_layout.setContentsMargins(0, 0, 0, 0)
+        editor_layout.addLayout(metadata)
+        editor_layout.addWidget(divider())
+        editor_layout.addWidget(splitter, 1)
+
+        self.pdf_preview = None
+        files = library_service.files_for_question_set(question_set_id, FileRole.MAIN) if library_service else ()
+        if files:
+            self.setWindowFlag(Qt.WindowType.WindowMaximizeButtonHint)
+            available = self.screen().availableGeometry()
+            self.resize(min(1420, available.width() - 36), min(860, available.height() - 72))
+            preview = self.pdf_preview = PdfPane(library_service, "setup", preview=True)
+            preview.open_managed_file(files[0].id)
+            self.finished.connect(preview.close)
+            workspace = QSplitter()
+            workspace.setObjectName("setupWorkspace")
+            workspace.setChildrenCollapsible(False)
+            workspace.setHandleWidth(7)
+            workspace.addWidget(editor)
+            workspace.addWidget(preview)
+            workspace.setSizes([760, 600])
+            layout.addWidget(workspace, 1)
+            self.preview_toggle = QCheckBox("PDF preview")
+            self.preview_toggle.setChecked(True)
+            self.preview_toggle.toggled.connect(self._toggle_preview)
+            final_buttons.insertWidget(2, self.preview_toggle)
+            find = QShortcut(QKeySequence.StandardKey.Find, self)
+            find.activated.connect(self._find_in_preview)
+        else:
+            layout.addWidget(editor, 1)
         layout.addWidget(divider())
         layout.addLayout(final_buttons)
 
         self._refresh_topics()
         self._refresh_questions()
+
+    def _toggle_preview(self, visible):
+        preview = self.pdf_preview
+        bar = preview.pdf_view.verticalScrollBar()
+        if not visible:
+            self._preview_page = preview.current_page
+            self._preview_offset = bar.value() / max(1, bar.maximum() + bar.pageStep())
+            preview.hide()
+            return
+
+        def restore():
+            if preview.isVisible():
+                bar.setValue(round(self._preview_offset * (bar.maximum() + bar.pageStep())))
+                if preview.current_page != self._preview_page:
+                    preview.jump_to_page(self._preview_page + 1)
+
+        preview.show()
+        # The splitter recalculates the fitted page height after the show event.
+        restore()
+        QTimer.singleShot(0, preview, restore)
+
+    def _find_in_preview(self):
+        self.preview_toggle.setChecked(True)
+        self.pdf_preview.show_find()
+
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key.Key_Escape and self.question_grid.draft.rows:
+            self.question_grid.clear()
+            event.accept()
+            return
+        # Enter in a PDF control must not activate the dialog's default button.
+        if (self.pdf_preview and event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter)
+                and self.focusWidget() and self.pdf_preview.isAncestorOf(self.focusWidget())):
+            event.accept()
+            return
+        super().keyPressEvent(event)
 
     def _button(
         self, text: str, object_name: str, callback: Callable[[], None]
@@ -259,6 +348,8 @@ class QuestionEditorDialog(QDialog):
         if preferred_id is None:
             preferred_id = self._selected_question_id()
         self._questions = self.service.list_questions(self.question_set_id)
+        self.question_grid.reset_questions(self._questions)
+        self.question_tree.setVisible(bool(self._questions) or not self.grid_button.isChecked())
         children: dict[str | None, list[Question]] = defaultdict(list)
         for question in self._questions:
             children[question.parent_id].append(question)
@@ -333,8 +424,8 @@ class QuestionEditorDialog(QDialog):
         else:
             self.selected_heading.setText("Select a question")
         for button in (
-            self.add_sibling_button,
-            self.add_child_button,
+            self.add_sibling_action,
+            self.add_child_action,
             self.rename_button,
             self.move_up_button,
             self.move_down_button,
@@ -422,8 +513,20 @@ class QuestionEditorDialog(QDialog):
             lambda: self.service.create_question(self.question_set_id, label)
         )
 
+    def _add_grid_questions(self, counts):
+        questions = self._run(lambda: self.service.append_question_structure(self.question_set_id, counts))
+        if questions is not None:
+            new_root = next(q.id for q in questions if q.parent_id is None and q.id not in self._question_items)
+            self._refresh_questions(new_root)
+            self.question_tree.scrollToItem(self._question_items[new_root])
+
     def _quick_build(self) -> None:
         dialog = QuickBuilderDialog(self.service, self.question_set_id, self)
+        if self.pdf_preview and self.pdf_preview.isVisible():
+            # Leave the document readable alongside the numeric builder.
+            position = self.display_name_edit.mapToGlobal(self.display_name_edit.rect().topLeft())
+            position.setX(self.question_tree.mapToGlobal(self.question_tree.rect().topLeft()).x())
+            dialog.move(position)
         if dialog.exec() == QDialog.DialogCode.Accepted:
             self._refresh_questions()
 

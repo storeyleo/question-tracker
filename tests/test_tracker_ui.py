@@ -736,23 +736,18 @@ def test_hierarchy_headings_use_fixed_rows_and_attempts_share_baseline(
     def position(widget):
         return grid.getItemPosition(grid.indexOf(widget))
 
-    root_rows = {
-        position(screen.hierarchy_headings[question.id])[0]
-        for question in (first, second)
-    }
-    second_rows = {
-        position(screen.hierarchy_headings[question.id])[0]
-        for question in (first_a, first_b, first_c, first_d)
-    }
+    root_row = position(screen.hierarchy_headings[first.id])[0]
+    letter_row = position(screen.hierarchy_headings[first_c.id])[0]
+    standalone_row = position(screen.hierarchy_headings[second.id])[0]
+    assert all(q.id not in screen.hierarchy_headings for q in (first_a, first_b, first_d))
     attempt_rows = {
         position(screen.question_cells[question.id])[0]
         for question in (first_a, first_b, first_ci, first_cii, first_d, second)
     }
 
-    assert len(root_rows) == 1
-    assert len(second_rows) == 1
     assert len(attempt_rows) == 1
-    assert next(iter(root_rows)) < next(iter(second_rows)) < next(iter(attempt_rows))
+    assert root_row < letter_row < next(iter(attempt_rows))
+    assert standalone_row == letter_row
     assert first_ci.id not in screen.hierarchy_headings
     assert first_cii.id not in screen.hierarchy_headings
     assert position(screen.hierarchy_headings[first.id])[3] == 5

@@ -6,6 +6,8 @@ from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 from question_tracker.domain.questions import (
+    next_root_labels,
+    roman_label,
     MAX_QUESTION_DEPTH,
     Question,
     QuestionStructureError,
@@ -708,20 +710,16 @@ class TrackingService:
             repository = TrackingRepository(connection)
             _require_question_set(repository, question_set_id)
             existing = repository.list_questions(question_set_id)
-            used_labels = {q.local_label for q in existing if q.parent_id is None}
-            number = 1
-            for counts in child_counts:
-                while str(number) in used_labels:
-                    number += 1
-                root = self._create_question(repository, question_set_id, str(number), None)
-                used_labels.add(str(number))
+            labels = next_root_labels(existing, len(child_counts))
+            for label, counts in zip(labels, child_counts):
+                root = self._create_question(repository, question_set_id, label, None)
                 for index, count in enumerate(counts):
                     child = self._create_question(
                         repository, question_set_id, chr(ord('a') + index), root
                     )
                     for grandchild_index in range(1, count + 1):
                         self._create_question(
-                            repository, question_set_id, _roman_label(grandchild_index), child
+                            repository, question_set_id, roman_label(grandchild_index), child
                         )
             return repository.list_questions(question_set_id)
 
@@ -1001,15 +999,6 @@ def _resolve_note_conflict(
     if resolved_policy is NoteConflictPolicy.USE_SOURCE:
         return source_note
     return f"{target_note}\n\n{source_note}"
-
-
-def _roman_label(number: int) -> str:
-    result = ""
-    for value, label in ((10, "x"), (9, "ix"), (5, "v"), (4, "iv"), (1, "i")):
-        while number >= value:
-            result += label
-            number -= value
-    return result
 
 
 def _required_text(value: str, field_name: str) -> str:

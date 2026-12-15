@@ -52,7 +52,7 @@ from question_tracker.ui.pdf_pane import ManagedPdfBrowser
 from question_tracker.ui.question_editor import QuestionEditorDialog
 from question_tracker.ui.preferences import UiPreferences
 from question_tracker.application.module_group_service import ModuleGroupService, ModuleGroupError
-from question_tracker.ui.shell import NameDisclosure
+from question_tracker.ui.shell import NameDisclosure, NameLabel
 from question_tracker.ui.module_organisation import ModuleDropArea, ModuleRow
 
 
@@ -93,8 +93,11 @@ class HomeScreen(QWidget):
         self.marking_action.setEnabled(open_marking is not None)
         self.marking_action.triggered.connect(lambda: open_marking(None))
 
-        heading = QLabel("Question Tracker")
+        heading = NameLabel("Question Tracker")
         heading.setObjectName("homeHeading")
+        heading.set_name("Question Tracker")
+        heading.setToolTip("Question Tracker")
+        heading.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.module_container = QWidget()
         self.module_container.setMaximumWidth(760)
         self.module_card_layout = QVBoxLayout(self.module_container)
@@ -666,8 +669,9 @@ class HomeScreen(QWidget):
         self.refresh()
 
     def _edit_question_set(self, question_set_id: str) -> None:
-        editor = QuestionEditorDialog(self.service, question_set_id, self)
+        editor = QuestionEditorDialog(self.service, question_set_id, self, library_service=self.library_service)
         editor.exec()
+        editor.deleteLater()
         self.refresh()
         self.structure_changed.emit()
 

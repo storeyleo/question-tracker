@@ -104,6 +104,10 @@ class MainWindow(QMainWindow):
         self.import_bundle_action.triggered.connect(self._import_bundle)
         self._install_home()
         self.show_home()
+        self.library_dock.show()
+        width = self.preferences.settings.value("ui/v1/libraryWidth", 340, type=int)
+        self.resizeDocks([self.library_dock], [max(300, min(width, self.width() - 320))],
+                         Qt.Orientation.Horizontal)
 
     def _theme_changed(self, dark):
         self.preferences.settings.setValue("ui/v1/dark", dark)
@@ -172,7 +176,13 @@ class MainWindow(QMainWindow):
         self.home.library_tabs.setCurrentIndex(index)
         self.library_dock.raise_()
 
+    def _save_library_width(self):
+        if self.library_dock.width() >= 300:
+            self.preferences.settings.setValue("ui/v1/libraryWidth", self.library_dock.width())
+
     def _dock_visibility_changed(self, visible):
+        if not visible and self.library_dock.isHidden():
+            self._save_library_width()
         # The PDF panes may shrink independently. Keep room for the workspace
         # controls when the user drags the dock divider across the main window.
         if isinstance(self.centralWidget(), MarkingWorkspace):
@@ -249,6 +259,8 @@ class MainWindow(QMainWindow):
         self.show_marking(set_id, question, (left, right))
 
     def closeEvent(self, event):
+        if self.library_dock.isVisible():
+            self._save_library_width()
         self._remember()
         super().closeEvent(event)
 
@@ -311,7 +323,8 @@ class MainWindow(QMainWindow):
             self.takeCentralWidget()
             self.home.setParent(self)
             self.home.hide()
-        self.library_dock.hide()
+        if destination.screen != "home":
+            self.library_dock.hide()
 
     def navigate(self, offset: int) -> None:
         self._capture_destination()

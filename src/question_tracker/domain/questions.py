@@ -23,6 +23,26 @@ class Question:
     bookmarked: bool = False  # Derived "any bookmark type" summary in persisted views.
 
 
+def next_root_labels(questions: Iterable[Question], count: int) -> tuple[str, ...]:
+    used = {q.local_label for q in questions if q.parent_id is None}
+    labels = []
+    number = 1
+    while len(labels) < count:
+        if str(number) not in used:
+            labels.append(str(number))
+        number += 1
+    return tuple(labels)
+
+
+def roman_label(number: int) -> str:
+    result = ""
+    for value, label in ((10, "x"), (9, "ix"), (5, "v"), (4, "iv"), (1, "i")):
+        while number >= value:
+            result += label
+            number -= value
+    return result
+
+
 def validate_question_structure(questions: Iterable[Question]) -> None:
     items = tuple(questions)
     by_id = {question.id: question for question in items}

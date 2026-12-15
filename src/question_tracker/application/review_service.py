@@ -2,10 +2,11 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import PurePosixPath
 
+from question_tracker.application.module_group_service import ModuleGroupService
 from question_tracker.domain.library import LibraryModule
 from question_tracker.domain.questions import Question, leaf_questions_in_display_order, visible_question_label
 from question_tracker.domain.tracking import (
@@ -74,12 +75,28 @@ class QuestionSetProgressSummary:
 
 
 @dataclass(frozen=True, slots=True)
+class ReviewScope:
+    year_name: str
+    group_id: str | None = None
+    # Keep navigation anchored to the group when it is renamed in Home.
+    group_name: str = field(default="", compare=False)
+
+
+@dataclass(frozen=True, slots=True)
 class ModuleProgressSummary:
-    module: LibraryModule | None
+    module: LibraryModule | ReviewScope | None
     counts: ProgressCounts
     question_sets: tuple[QuestionSetProgressSummary, ...]
     needs_setup: int
     items: tuple[ReviewItem, ...]
+    members: tuple[ModuleProgressSummary, ...] = ()
+
+    @classmethod
+    def combine(cls, scope, modules):
+        items = tuple(item for module in modules for item in module.items)
+        sheets = tuple(sheet for module in modules for sheet in module.question_sets)
+        return cls(scope, _counts(items), sheets, sum(m.needs_setup for m in modules),
+                   items, tuple(modules))
 
     def review_items(
         self,
@@ -137,6 +154,37 @@ class ReviewService:
     def list_bookmark_types(self):
         with self.database.read() as connection:
             return BookmarkRepository(connection).types()
+
+    def review_scopes(self) -> dict[str, tuple[ModuleProgressSummary, ...]]:
+        """Reuse one set of ready leaves across modules, years and Home groups."""
+        modules = self.snapshot()
+        groups, assignments = ModuleGroupService(self.database).snapshot()
+        years = defaultdict(list)
+        subjects = defaultdict(list)
+        for summary in modules:
+            module = summary.module
+            if module is None:
+                continue
+            year = module.year_name.casefold()
+            years[year].append(summary)
+            group = assignments.get((year, module.module_name.casefold()))
+            if group:
+                subjects[group].append(summary)
+
+        return {
+            "Module": modules,
+            "Subject": tuple(
+                ModuleProgressSummary.combine(
+                    ReviewScope(subjects[group.id][0].module.year_name, group.id, group.name),
+                    subjects[group.id],
+                )
+                for group in groups if subjects[group.id]
+            ),
+            "Year": tuple(
+                ModuleProgressSummary.combine(ReviewScope(members[0].module.year_name), members)
+                for members in years.values()
+            ),
+        }
 
     def snapshot(self) -> tuple[ModuleProgressSummary, ...]:
         with self.database.read() as connection:

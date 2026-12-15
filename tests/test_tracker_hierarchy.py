@@ -71,7 +71,7 @@ def test_mixed_hierarchy_spans_order_and_topics(mixed_tracker):
         (topic.id, 0, 1), (topic.id, 3, 3),
     ]
     for label in ("1.a", "1.b", "1.d", "2.a", "4.a", "4.b"):
-        assert screen.hierarchy_headings[questions[label].id].text() == questions[label].local_label
+        assert questions[label].id not in screen.hierarchy_headings
     for label in ("1.c.i", "1.c.ii", "2.b.i", "2.b.ii"):
         assert questions[label].id not in screen.hierarchy_headings
         assert screen.question_cells[questions[label].id].label_button.isHidden()
@@ -92,7 +92,7 @@ def test_hierarchy_geometry_tracks_columns_at_each_zoom(mixed_tracker, qapp):
         cells = [screen.question_cells[questions[label].id] for label in leaf_order]
         snapshot = screen.module_snapshot.question_sets[0]
         assert snapshot.hierarchy_headings == original_headings
-        assert set(screen.hierarchy_headings) == {span.question.id for span in original_headings}
+        assert set(screen.hierarchy_headings) == {span.question.id for span in original_headings if not (span.depth and span.is_leaf)}
         assert [column.question.id for column in snapshot.columns] == [
             questions[label].id for label in leaf_order
         ]
@@ -103,9 +103,14 @@ def test_hierarchy_geometry_tracks_columns_at_each_zoom(mixed_tracker, qapp):
         assert len(attempt_rows) == 1  # Includes the root-level leaf, question 3.
         heading_rows = {0: set(), 1: set()}
         for span in snapshot.hierarchy_headings:
+            if span.depth and span.is_leaf:
+                continue
             heading = screen.hierarchy_headings[span.question.id]
             row, column, row_span, column_span = grid.getItemPosition(grid.indexOf(heading))
-            heading_rows[span.depth].add(row)
+            if span.is_leaf:
+                assert row + 1 == next(iter(attempt_rows))
+            else:
+                heading_rows[span.depth].add(row)
             count = span.end_column - span.start_column + 1
             assert (column, row_span, column_span) == (span.start_column, 1, count)
             # Grid placement is the contract: spanning and fixed-width widgets
@@ -124,3 +129,15 @@ def test_hierarchy_geometry_tracks_columns_at_each_zoom(mixed_tracker, qapp):
     heading.setText("A long local question label " * 10)
     qapp.processEvents()
     assert heading.width() == width
+
+def test_separate_heading_sizes_and_full_hover_labels(mixed_tracker, qapp):
+    from dataclasses import replace
+    screen, questions, leaf_order, _ = mixed_tracker
+    screen._apply_appearance(replace(DEFAULT_APPEARANCE, hierarchy_heading_text_size=14, letter_text_size=9))
+    qapp.processEvents()
+    assert screen.hierarchy_headings[questions["1"].id].font().pixelSize() == 14
+    assert screen.hierarchy_headings[questions["1.c"].id].font().pixelSize() == 9
+    for name in leaf_order:
+        cell = screen.question_cells[questions[name].id]
+        square = cell.attempt_stack.findChild(tracker.SquareButton)
+        assert cell.column.visible_label in square.toolTip()

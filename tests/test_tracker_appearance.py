@@ -29,10 +29,11 @@ def settings(tmp_path):
     return QSettings(str(tmp_path / "appearance.ini"), QSettings.Format.IniFormat)
 
 
-def test_defaults_match_milestone_7(settings):
+def test_tracker_appearance_defaults(settings):
     assert asdict(DEFAULT_APPEARANCE) == {
         "question_box_size": 50,
-        "horizontal_question_spacing": 4,
+        "horizontal_question_spacing": 2,
+        "letter_text_size": 10,
         "attempt_stack_offset": 4,
         "hierarchy_heading_text_size": 10,
         "hierarchy_line_thickness": 1,
@@ -50,7 +51,7 @@ def test_all_appearance_settings_round_trip(settings):
     save_tracker_appearance(appearance, settings)
     reopened = QSettings(settings.fileName(), QSettings.Format.IniFormat)
     assert load_tracker_appearance(reopened) == appearance
-    assert len(reopened.allKeys()) == 7
+    assert len(reopened.allKeys()) == 8
 
 
 def test_reset_restores_only_appearance_defaults(settings):
@@ -72,8 +73,8 @@ def test_malformed_values_fall_back(settings, malformed):
 @pytest.mark.parametrize(
     ("raw", "expected"),
     [
-        ("-100", TrackerAppearance(1, 0, 0, 1, 1, 6)),
-        ("999999999999999999999999", TrackerAppearance(256, 128, 64, 96, 16, 32)),
+        ("-100", TrackerAppearance(1, 0, 0, 1, 1, 6, letter_text_size=1)),
+        ("999999999999999999999999", TrackerAppearance(256, 128, 64, 96, 16, 32, letter_text_size=96)),
     ],
 )
 def test_out_of_range_values_are_clamped(settings, raw, expected):

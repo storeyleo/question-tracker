@@ -19,7 +19,8 @@ def test_navigation_theme_library_and_history(qtbot, tracking_service, library_s
     buttons = window.bar.buttons
     assert buttons["Home"].isChecked()
     assert not buttons["Back"].isEnabled()
-    assert not window.library_dock.isVisible()
+    assert window.library_dock.isVisible()
+    window.library_dock.close()
     buttons["Tracker"].click()
     assert window.centralWidget() is home
     row = home.module_cards["Year 1", "Methods"]
@@ -149,3 +150,20 @@ def test_tracker_reflows_around_dock_without_losing_selection(
     qtbot.waitUntil(lambda: screen.bookmark_button.text() == "★ Bookmarked")
     qtbot.waitUntil(lambda: screen.title_label.geometry().bottom() >= screen.bookmark_filter_combo.y())
     assert screen.selected_question_id == target
+
+def test_library_restores_width_on_startup_only(qtbot, application_paths, tracking_service, library_service):
+    window = MainWindow(application_paths, tracking_service, library_service)
+    qtbot.addWidget(window)
+    window.show()
+    qtbot.waitUntil(window.library_dock.isVisible)
+    window.resizeDocks([window.library_dock], [460], Qt.Orientation.Horizontal)
+    qtbot.waitUntil(lambda: window.library_dock.width() == 460)
+    window.show_review()
+    assert window.library_dock.isHidden()
+    window.show_home()
+    assert window.library_dock.isHidden()
+    window.close()
+    reopened = MainWindow(application_paths, tracking_service, library_service)
+    qtbot.addWidget(reopened)
+    reopened.show()
+    qtbot.waitUntil(lambda: reopened.library_dock.isVisible() and reopened.library_dock.width() == 460)

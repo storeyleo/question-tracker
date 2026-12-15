@@ -30,7 +30,8 @@ class TrackerAppearanceDialog(QDialog):
             ("question_box_size", "Question box size"),
             ("horizontal_question_spacing", "Horizontal question spacing"),
             ("attempt_stack_offset", "History strip thickness"),
-            ("hierarchy_heading_text_size", "Hierarchy heading text size"),
+            ("hierarchy_heading_text_size", "Question number size"),
+            ("letter_text_size", "Subquestion letter size"),
             ("hierarchy_line_thickness", "Hierarchy line thickness"),
             ("label_text_size", "Label text size"),
         ):

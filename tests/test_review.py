@@ -5,6 +5,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QPushButton
 
 from question_tracker.app import MainWindow
+from question_tracker.application.module_group_service import ModuleGroupService
 from question_tracker.application.review_service import ReviewFilter, ReviewOrder, ReviewService
 from question_tracker.domain.library import DocumentType, FileRole, LibraryModule
 from question_tracker.domain.tracking import AttemptStatus, QuestionSetKind, SetupState, latest_attempt
@@ -304,3 +305,92 @@ def test_narrow_review_keeps_attempt_times_and_filter_state(review_data, review_
     qtbot.waitUntil(lambda: not screen.review_list.isColumnHidden(4))
     assert screen.selected_date.isHidden()
     assert screen.destination_args() == before
+
+
+@pytest.fixture
+def subject_data(review_data, tracking_service, library_service, application_paths, pdf_factory):
+    groups = ModuleGroupService(tracking_service.database)
+    physics = groups.create("Year 2", "Physics")
+    groups.assign(LibraryModule("Year 2", "Algebra"), physics.id)
+    library_service.create_year("Year 3")
+    other = groups.create("Year 3", "Physics")
+    source = pdf_factory(application_paths.data_dir / "duplicate" / "Sheet.pdf")
+    leaves = {}
+    for year, name, subject in (
+        ("Year 2", "Mechanics", physics), ("Year 2", "Other", None), ("Year 3", "Mechanics", other)
+    ):
+        library_service.create_module(year, name)
+        if subject:
+            groups.assign(LibraryModule(year, name), subject.id)
+        file = library_service.import_pdf(source, year, name, DocumentType.PROBLEM_SHEET)
+        sheet, = library_service.question_sets_for_file(file.id, FileRole.MAIN)
+        leaf = tracking_service.create_question(sheet.id, "1")
+        tracking_service.add_attempt(leaf.id, AttemptStatus.PARTIAL)
+        tracking_service.finish_question_set_setup(sheet.id)
+        leaves[year, name] = leaf
+    tracking_service.create_question_set(QuestionSetKind.PROBLEM_SHEET, "Unlinked")
+    return groups, physics, leaves
+
+
+def test_review_scope_counts_and_isolation(subject_data, tracking_service):
+    scopes = ReviewService(tracking_service.database).review_scopes()
+    physics, other = scopes["Subject"]
+    year, next_year = scopes["Year"]
+    assert (physics.module.year_name, physics.module.group_name) == ("Year 2", "Physics")
+    assert (physics.counts.total, physics.counts.attempted, physics.counts.mastered) == (7, 6, 2)
+    assert (physics.counts.bookmarked, physics.counts.partial, physics.counts.unattempted) == (5, 2, 1)
+    assert (year.counts.total, year.counts.attempted, year.needs_setup) == (8, 7, 1)
+    assert [member.module.module_name for member in year.members] == ["Algebra", "Mechanics", "Other"]
+    assert other.counts == next_year.counts
+    assert other.counts.total == 1
+    assert all(item.module.year_name == "Year 3" for item in other.items)
+    assert len(physics.review_items(ReviewFilter.BOOKMARKED)) == 5
+    assert len(year.review_items(ReviewFilter.PARTIAL)) == 3
+
+
+@pytest.mark.parametrize("level, destination", [("Subject", "tracker"), ("Year", "marking")])
+def test_combined_review_round_trip(subject_data, review_window, level, destination):
+    _, _, leaves = subject_data
+    target = leaves["Year 2", "Mechanics"]
+    screen = review_window.centralWidget()
+    screen.scope_combo.setCurrentText(level)
+    screen.breakdown_button.click()
+    assert screen.breakdown.topLevelItemCount() == (2 if level == "Subject" else 3)
+    module = screen.breakdown.topLevelItem(1)
+    assert module.text(0) == "Mechanics"
+    assert module.text(2) == "1 / 1"
+    module.setExpanded(True)
+    screen.breakdown.setCurrentItem(module.child(0))
+    assert screen.set_combo.currentData() == target.question_set_id
+    assert screen.review_list.topLevelItemCount() == 1
+    assert screen.review_list.topLevelItem(0).text(0).startswith("Mechanics / ")
+    assert screen.distribution.counts.total == (7 if level == "Subject" else 8)
+    screen.order_combo.setCurrentIndex(screen.order_combo.findData(ReviewOrder.STATUS))
+    before = screen.destination_args()
+    assert before[2].question_id == target.id
+    getattr(screen, destination + "_button").click()
+    assert isinstance(review_window.centralWidget(), TrackerScreen if destination == "tracker" else MarkingWorkspace)
+    review_window.navigate(-1)
+    restored = review_window.centralWidget()
+    assert restored.scope_combo.currentText() == level
+    assert restored.destination_args() == before
+    assert restored.breakdown.currentItem().parent().text(0) == "Mechanics"
+
+
+def test_combined_review_follows_group_edits(subject_data, review_window):
+    groups, subject, _ = subject_data
+    screen = review_window.centralWidget()
+    screen.scope_combo.setCurrentText("Subject")
+    groups.rename(subject.id, "Applied Physics")
+    groups.assign(LibraryModule("Year 2", "Mechanics"), None)
+    screen.refresh()
+    assert screen.module_combo.currentText() == "Year 2 / Applied Physics"
+    assert screen.distribution.counts.total == 6
+    groups.delete(subject.id)
+    screen.refresh()
+    assert screen.scope_combo.currentText() == "Year"
+    assert screen.module_combo.currentText() == "Year 2"
+    assert screen.distribution.counts.total == 8
+    screen.module_combo.setCurrentIndex(1)
+    screen.scope_combo.setCurrentText("Subject")
+    assert screen.module_combo.currentText() == "Year 3 / Physics"

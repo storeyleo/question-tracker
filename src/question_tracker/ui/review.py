@@ -9,7 +9,7 @@ from PySide6.QtWidgets import (
 )
 
 from question_tracker.application.review_service import (
-    ProgressCounts, ReviewFilter, ReviewOrder, ReviewService,
+    ProgressCounts, ReviewFilter, ReviewOrder, ReviewScope, ReviewService,
 )
 from question_tracker.ui.tracker import ATTEMPT_STYLES
 
@@ -85,6 +85,11 @@ class ReviewScreen(QWidget):
         heading.setObjectName("reviewHeading")
         header.addWidget(heading)
         header.addSpacing(6)
+        self.scope_combo = QComboBox()
+        self.scope_combo.setObjectName("reviewScopeCombo")
+        self.scope_combo.setAccessibleName("Review by")
+        self.scope_combo.setToolTip("Review by module, subject or year. Subjects are module groups on Home.")
+        header.addWidget(self.scope_combo)
         self.module_combo = _combo("Module")
         self.module_combo.setObjectName("reviewModuleCombo")
         header.addWidget(self.module_combo, 1)
@@ -194,6 +199,7 @@ class ReviewScreen(QWidget):
         layout.addLayout(footer)
 
         self._load(initial_module, initial_filter, view)
+        self.scope_combo.currentTextChanged.connect(self._change_scope)
         self.module_combo.currentIndexChanged.connect(self._render_module)
         self.set_combo.currentIndexChanged.connect(self._render_items)
         self.filter_combo.currentIndexChanged.connect(self._render_items)
@@ -229,6 +235,7 @@ class ReviewScreen(QWidget):
         self.review_list.setColumnWidth(2, 108 if narrow else 122 if small else 158)
         self.review_list.setColumnWidth(3, 90 if narrow else 105 if small else 170)
         self.review_list.setColumnWidth(4, 146 if small else 180)
+        self.breakdown.setColumnHidden(1, narrow and self.scope_combo.currentText() != "Module")
         self.breakdown.setColumnWidth(1, 113)
         self.breakdown.setColumnWidth(2, 84 if narrow else 100)
         self.breakdown.setColumnWidth(3, 82 if narrow else 100)
@@ -247,16 +254,23 @@ class ReviewScreen(QWidget):
         self._load(*self.destination_args())
 
     def _load(self, module, selected_filter, view):
-        self.summaries = self.service.snapshot()
+        self.scopes = self.service.review_scopes()
         self.bookmarks = {item.id: item.name for item in self.service.list_bookmark_types()}
-        with QSignalBlocker(self.module_combo), QSignalBlocker(self.filter_combo):
-            self.module_combo.clear()
-            for summary in self.summaries:
-                key = summary.module
-                label = f"{key.year_name} / {key.module_name}" if key else "Unassigned"
-                self.module_combo.addItem(label, key)
-            index = next((i for i, s in enumerate(self.summaries) if s.module == module), 0)
-            self.module_combo.setCurrentIndex(index if self.summaries else -1)
+        level = "Module"
+        if isinstance(module, ReviewScope):
+            level = "Subject" if module.group_id else "Year"
+            if not any(s.module == module for s in self.scopes[level]):
+                # A removed or emptied group no longer identifies a subject.
+                level = "Year" if self.scopes["Year"] else "Module"
+                module = ReviewScope(module.year_name)
+        with QSignalBlocker(self.scope_combo):
+            self.scope_combo.clear()
+            for index, (name, choices) in enumerate(self.scopes.items()):
+                self.scope_combo.addItem(name)
+                self.scope_combo.model().item(index).setEnabled(bool(choices))
+            self.scope_combo.setCurrentText(level)
+        self._set_choices(level, module)
+        with QSignalBlocker(self.filter_combo):
             self.filter_combo.clear()
             for key in ReviewFilter:
                 label = "Needs reattempt" if key == ReviewFilter.REATTEMPT else key.value
@@ -269,6 +283,34 @@ class ReviewScreen(QWidget):
             self.filter_combo.setCurrentIndex(index)
         self._render_module(view=view)
 
+    def _change_scope(self, level):
+        summary = self._summary()
+        row = self.review_list.currentItem()
+        module = row.data(0, Qt.ItemDataRole.UserRole).module if row else None
+        if not module and summary:
+            module = summary.members[0].module if summary.members else summary.module
+        self._set_choices(level, module)
+        self._render_module()
+
+    def _set_choices(self, level, target):
+        self.summaries = self.scopes[level]
+        self.module_combo.setAccessibleName(level)
+        selected = None
+        with QSignalBlocker(self.module_combo):
+            self.module_combo.clear()
+            for index, summary in enumerate(self.summaries):
+                key = summary.module
+                if isinstance(key, ReviewScope):
+                    label = f"{key.year_name} / {key.group_name}" if key.group_id else key.year_name
+                else:
+                    label = f"{key.year_name} / {key.module_name}" if key else "Unassigned"
+                self.module_combo.addItem(label, key)
+                if key == target or any(member.module == target for member in summary.members):
+                    selected = index
+                elif selected is None and target and key and target.year_name == key.year_name:
+                    selected = index
+            self.module_combo.setCurrentIndex((selected or 0) if self.summaries else -1)
+
     def _summary(self):
         index = self.module_combo.currentIndex()
         return self.summaries[index] if 0 <= index < len(self.summaries) else None
@@ -278,6 +320,16 @@ class ReviewScreen(QWidget):
         self.module_combo.setToolTip(self.module_combo.currentText())
         counts = summary.counts if summary else ProgressCounts()
         progress = f"{counts.attempted} of {counts.total} attempted     ·     {counts.mastered} mastered"
+        combined = bool(summary and summary.members)
+        if combined:
+            size = len(summary.members)
+            progress += f"     ·     {size} module" + ("s" if size != 1 else "")
+        self.breakdown_button.setText("By module" if combined else "By question set")
+        self.breakdown.setAccessibleName("Progress by module and question set" if combined else "Progress by question set")
+        self.breakdown.setRootIsDecorated(combined)
+        self.breakdown.setColumnHidden(1, self.width() < 620 and combined)
+        self.breakdown.headerItem().setText(0, "Module / Question set" if combined else "Question set")
+        self.review_list.headerItem().setText(0, "Module / Question set" if combined else "Question set")
         if summary and summary.needs_setup:
             progress += f"     ·     Needs setup ({summary.needs_setup} excluded)"
         self.progress_label.setText(progress if summary else "No question sets")
@@ -285,9 +337,9 @@ class ReviewScreen(QWidget):
         self.distribution.update()
         for key, button in self.status_buttons.items():
             button.setText(f"{key.value}  {getattr(counts, key.name.lower())}")
-            button.setToolTip(f"Filter by {key.value.lower()} • counts cover the whole module")
+            button.setToolTip(f"Filter by {key.value.lower()} • counts cover the whole {self.scope_combo.currentText().lower()}")
             button.setEnabled(bool(counts.total))
-        has_sets = bool(summary and summary.question_sets)
+        has_sets = bool(summary and (summary.question_sets or combined))
         self.breakdown_button.setEnabled(has_sets)
         if not has_sets:
             self.breakdown_button.setChecked(False)
@@ -295,31 +347,66 @@ class ReviewScreen(QWidget):
             self.breakdown.clear()
             self.set_combo.clear()
             self.set_combo.addItem("All question sets", None)
-            for item in summary.question_sets if summary else ():
-                sheet = item.question_set
-                self.set_combo.addItem(sheet.display_name, sheet.id)
-                if item.progress.mastered:
-                    state = "Mastered"
-                elif item.progress.complete:
-                    state = "Complete"
-                elif item.counts.attempted:
-                    state = "In progress"
-                else:
-                    state = "Unattempted" if item.counts.total else "No questions"
-                row = QTreeWidgetItem((
-                    sheet.display_name, sheet.kind.value.replace("_", " ").title(),
-                    f"{item.counts.attempted} / {item.counts.total}",
-                    f"{item.counts.mastered} / {item.counts.total}",
-                    state,
-                ))
-                row.setToolTip(0, sheet.display_name)
-                row.setData(0, Qt.ItemDataRole.UserRole, sheet.id)
-                self.breakdown.addTopLevelItem(row)
+            self.sheet_labels = {}
+            self.sheet_rows = []
+            if summary:
+                for member in summary.members or (summary,):
+                    self._add_breakdown(member, combined)
             self.set_combo.setCurrentIndex(max(0, self.set_combo.findData(view.question_set_id)))
         self._render_items(question_id=view.question_id)
 
+    def _add_breakdown(self, member, combined):
+        parent = self.breakdown.invisibleRootItem()
+        prefix = ""
+        if combined:
+            prefix = member.module.module_name
+            counts = member.counts
+            if member.needs_setup:
+                state = f"{member.needs_setup} pending"
+            elif not counts.total:
+                state = "No questions"
+            elif all(sheet.progress.mastered for sheet in member.question_sets):
+                state = "Mastered"
+            elif all(sheet.progress.complete for sheet in member.question_sets):
+                state = "Complete"
+            else:
+                state = "In progress" if counts.attempted else "Unattempted"
+            parent = QTreeWidgetItem((
+                prefix, "Module", f"{counts.attempted} / {counts.total}",
+                f"{counts.mastered} / {counts.total}", state,
+            ))
+            parent.setFlags(parent.flags() & ~Qt.ItemFlag.ItemIsSelectable)
+            parent.setToolTip(0, prefix)
+            font = parent.font(0)
+            font.setBold(True)
+            parent.setFont(0, font)
+            self.breakdown.addTopLevelItem(parent)
+        for item in member.question_sets:
+            sheet = item.question_set
+            label = f"{prefix} / {sheet.display_name}" if prefix else sheet.display_name
+            self.sheet_labels[sheet.id] = label
+            self.set_combo.addItem(label, sheet.id)
+            if item.progress.mastered:
+                state = "Mastered"
+            elif item.progress.complete:
+                state = "Complete"
+            elif item.counts.attempted:
+                state = "In progress"
+            else:
+                state = "Unattempted" if item.counts.total else "No questions"
+            row = QTreeWidgetItem((
+                sheet.display_name, sheet.kind.value.replace("_", " ").title(),
+                f"{item.counts.attempted} / {item.counts.total}",
+                f"{item.counts.mastered} / {item.counts.total}",
+                state,
+            ))
+            row.setToolTip(0, label)
+            row.setData(0, Qt.ItemDataRole.UserRole, sheet.id)
+            parent.addChild(row)
+            self.sheet_rows.append(row)
+
     def _select_set(self, row, previous):
-        if row:
+        if row and row.data(0, Qt.ItemDataRole.UserRole):
             self.set_combo.setCurrentIndex(self.set_combo.findData(row.data(0, Qt.ItemDataRole.UserRole)))
 
     def _choose_filter(self, key):
@@ -338,7 +425,10 @@ class ReviewScreen(QWidget):
             combo.setEnabled(bool(summary and summary.counts.total))
         with QSignalBlocker(self.breakdown):
             index = self.set_combo.currentIndex() - 1
-            self.breakdown.setCurrentItem(self.breakdown.topLevelItem(index) if index >= 0 else None)
+            row = self.sheet_rows[index] if index >= 0 else None
+            if row and row.parent():
+                row.parent().setExpanded(True)
+            self.breakdown.setCurrentItem(row)
         items = summary.review_items(
             selected_filter, question_set_id=self.set_combo.currentData(),
             order=self.order_combo.currentData(),
@@ -352,7 +442,7 @@ class ReviewScreen(QWidget):
                 key = ReviewFilter[latest.status.name] if latest else ReviewFilter.UNATTEMPTED
                 names = ", ".join(name for i, name in self.bookmarks.items() if i in item.bookmark_type_ids)
                 row = QTreeWidgetItem((
-                    item.question_set.display_name, item.label, key.value, names,
+                    self.sheet_labels[item.question_set.id], item.label, key.value, names,
                     latest.timestamp.astimezone().strftime("%d %b %Y  %H:%M") if latest else "—",
                 ))
                 row.setData(0, Qt.ItemDataRole.UserRole, item)

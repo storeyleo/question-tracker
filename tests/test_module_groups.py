@@ -76,6 +76,8 @@ def test_v4_database_upgrade_preserves_existing_rows(database, tracking_service)
     from question_tracker.domain.tracking import QuestionSetKind
     question_set = tracking_service.create_question_set(QuestionSetKind.PROBLEM_SHEET, "Existing")
     with database.transaction() as connection:
+        connection.execute("DROP TABLE tracker_tab_sheets")
+        connection.execute("DROP TABLE tracker_tabs")
         connection.execute("DROP TABLE question_bookmarks")
         connection.execute("DROP TABLE bookmark_types")
         connection.execute("DROP INDEX uq_question_single_label")

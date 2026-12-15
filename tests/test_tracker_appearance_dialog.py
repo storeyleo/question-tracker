@@ -23,7 +23,7 @@ def store(tmp_path, monkeypatch):
 
 
 def test_dialog_apply_cancel_reset_and_ok(qtbot, store):
-    saved = TrackerAppearance(64, 8, 6, 12, 2)
+    saved = TrackerAppearance(64, 8, 6, 12, 2, letter_text_size=9)
     save_tracker_appearance(saved, store)
     dialog = TrackerAppearanceDialog(settings=store)
     qtbot.addWidget(dialog)

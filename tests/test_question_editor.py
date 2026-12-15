@@ -59,7 +59,7 @@ def test_basic_add_question_interaction(
         QInputDialog, "getText", lambda *args, **kwargs: ("1", True)
     )
 
-    qtbot.mouseClick(dialog.add_root_button, Qt.MouseButton.LeftButton)
+    dialog.add_root_action.trigger()
 
     questions = tracking_service.list_questions(question_set.id)
     assert len(questions) == 1
@@ -77,7 +77,7 @@ def test_compact_editor_actions_remain_accessible(
     dialog.show()
 
     for button in (
-        dialog.add_root_button, dialog.add_sibling_button, dialog.add_child_button,
+        dialog.manual_button, dialog.grid_button, dialog.question_grid,
         dialog.rename_button, dialog.move_up_button, dialog.move_down_button,
         dialog.reparent_button, dialog.delete_button, dialog.quick_builder_button,
         dialog.add_topic_button, dialog.rename_topic_button, dialog.delete_topic_button,
@@ -85,6 +85,9 @@ def test_compact_editor_actions_remain_accessible(
         dialog.reset_button, dialog.close_button, dialog.finish_setup_button,
     ):
         assert button.isVisibleTo(dialog)
+    assert dialog.manual_button.menu().actions() == [
+        dialog.add_root_action, dialog.add_sibling_action, dialog.add_child_action,
+    ]
     assert dialog.reset_button.menu().actions() == [
         dialog.reset_attempts_action, dialog.reset_questions_action,
     ]
@@ -115,7 +118,7 @@ def test_invalid_fourth_level_is_reported_without_crashing(
         lambda parent, title, message: messages.append(message),
     )
 
-    qtbot.mouseClick(dialog.add_child_button, Qt.MouseButton.LeftButton)
+    dialog.add_child_action.trigger()
 
     assert len(tracking_service.list_questions(question_set.id)) == 3
     assert messages and "cannot exceed 3 levels" in messages[0]

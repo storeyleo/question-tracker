@@ -327,7 +327,10 @@ contains the library toggle, tracker zoom, tracker appearance and theme.
 Tools includes setup, question sets, a fresh marking workspace, group
 creation and library refresh. Everyday PDF controls stay in the viewer.
 
-Start at Home. Tracker and Marking independently resume their last workspace,
+Start at Home with the managed library open. Remember its width under
+ui/v1/libraryWidth, allow it to be closed and hide it when opening Tracker,
+Marking or Review. Returning to Home does not automatically reopen it.
+Tracker and Marking independently resume their last workspace,
 including after restart. If a saved choice is unavailable, allow selection
 from Home or the Marking file browsers. A new marking workspace remains
 available independently of the saved selection.
@@ -372,15 +375,34 @@ and PDF imports remain supported.
 
 ## Question Tracker Screen — Phase 2
 
-The tracker uses the full width for Problem Sheets and Past Papers on one
-page. Click a sheet title to open its PDF in Marking. Hover over progress
-counts for completion and mastery details. The shared library sidebar is
-optional. Tools → Browse and reorder sheets opens the tree for navigation,
-setup and drag-and-drop ordering within each module and category.
+Each module has side-by-side tracker tabs. Start with Example sheets for
+problem sheets, Assessed sheets, and Past papers for exams. Use Tabs to add
+or jump to a column and toggle proportional vertical scroll synchronisation.
+By default each column scrolls independently under a pinned heading. Scroll
+horizontally to reach columns outside the viewport. Drag headings to reorder.
+The heading menu offers rename, move, reset width and remove. Removing a tab
+requires a destination for its contents and future imports. Keep at least one tab.
 
-Wrap visible questions on resize, zoom, sidebar changes and filtering.
+Right-click a sheet title to move it between tabs. Store layout and assignments
+per module in SQLite without moving PDFs or changing question set types.
+Click a sheet title to open its PDF in Marking. Hover over progress counts for
+completion and mastery details. Tools → Browse and reorder sheets retains the
+library order within categories.
+
+Use compact sheet spacing and a default horizontal gap setting of 2 px.
+Show question numbers and any letters that head further subparts. Omit
+the final subpart labels and remove unused heading rows. Put a standalone
+number directly above its square. For groups, place the identifier over
+the first square and extend a grey rule to the right across the group.
+Show full identifiers on hover, including on history strips. View → Tracker
+appearance controls number and letter sizes independently. The existing
+hierarchy heading size preference controls numbers.
+
+Each tab starts at 15 boxes per row. Drag its right divider to rewrap the
+column in whole-box increments. Save the width in boxes across zoom changes.
 Keep each top-level family together if it fits on a row. For larger families,
-keep second-level groups together where possible. Repeat headings and label
+keep all children of each first-level part together, widening the tab when
+necessary. Repeat headings and label
 bands when they cross a row break. Wrapping changes only the display.
 
 A floating toolbar stays at the bottom centre and shows the selected
@@ -439,10 +461,17 @@ and attempt history accessible from the compact controls.
 
 ## Review — Phase 4
 
-Show the selected module's attempted and mastered counts, distribution of
+Choose Module, Subject or Year. A subject is a Home module group within one
+year. Include ungrouped modules in that year's totals. Keep unassigned sets
+separate. Show only scopes with question sets. For a year or subject, use
+By module to compare module totals and expand each module to see its sets.
+Prefix sheet names in the filter and question list with the module name.
+Preserve the selected scope on refresh and return from Tracker or Marking.
+
+Show the selected scope's attempted and mastered counts, distribution of
 latest results, and number of bookmarked questions. Count only leaf questions
 in ready sheets and papers. Report sets needing setup separately. Keep the
-module totals stable as the list is filtered. Click a result or bookmark count
+scope totals stable as the list is filtered. Click a result or bookmark count
 to apply that filter and click again to show all questions.
 
 By question set expands a breakdown of attempted and mastered counts and
@@ -469,7 +498,25 @@ colour pickers. Destructive confirmations default to Cancel. Keep the
 option to move history when deleting questions that contain tracking data.
 
 Question setup shows the hierarchy and selected question details side by
-side with a draggable divider. Edits save automatically. The Quick builder
+side with a draggable divider. For a linked main PDF, show a read-only
+preview on the right, initially fitted to width. Allow resizing and hiding
+the preview without losing the current page. Include page navigation, zoom,
+fit, rotation and find (Ctrl+F). Missing or unreadable files must not block
+editing. Unlinked sets retain the full editor width. The preview has its
+own page and zoom state, independent of Marking.
+
+The Add questions grid is open by default. Hover or drag down the Question
+column to preview numbered roots. Move right to add a lettered part and
+right again to add a Roman numeral subpart. Moving down continues at that
+level. Move left before continuing at a higher level. Each row represents
+one markable question. Support the wheel, arrow keys and dragging at the
+edge for long structures. Click, release a drag inside the grid or press
+Enter to append the preview in one transaction. Escape or leaving the grid
+cancels the preview. Use the next unused numbers and preserve existing data.
+Keep individual root, sibling and child commands under Manual. Allow the
+grid to be collapsed for editing the saved hierarchy.
+
+Edits save automatically. The Quick builder
 shows how many markable questions the proposed structure adds before saving.
 Selecting a label row allows renaming, reordering, recolouring or deleting it.
 Ticking a checkbox assigns that label to the selected leaves, replacing any
@@ -516,7 +563,6 @@ Not required for the first build but the architecture should not prevent:
 
 - Configurable colours
 - Configurable keybinds
-- Improved graphical question-structure builder
 - Filename-based solution suggestions
 
 ---

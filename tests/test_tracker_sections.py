@@ -172,7 +172,7 @@ def test_module_sections_and_sheet_title_open_the_corresponding_pdf(
     screen = window.centralWidget()
     assert screen.navigation_tree is None
     assert window.sheet_action.isVisible()
-    assert [h.text() for h in screen.findChildren(QLabel, "trackerCategory")] == ["Problem Sheets", "Past Papers"]
+    assert [h.text() for h in screen.findChildren(QLabel, "trackerCategory")] == ["Example sheets", "Assessed sheets", "Past papers"]
     screen.findChild(QPushButton, f"questionSetHeading-{sheets[1].id}").click()
     workspace = window.centralWidget()
     assert workspace.active_question_set_id == sheets[1].id

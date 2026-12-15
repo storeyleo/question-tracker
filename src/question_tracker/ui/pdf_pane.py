@@ -289,10 +289,13 @@ class PdfPane(QWidget):
         library_service: LibraryService,
         pane_name: str,
         parent: QWidget | None = None,
+        *,
+        preview: bool = False,
     ) -> None:
         super().__init__(parent)
         self.library_service = library_service
         self.pane_name = pane_name
+        self.preview = preview
         self.setObjectName(f"{pane_name}PdfPane")
         self.setMinimumWidth(0)
         self.setSizePolicy(
@@ -305,7 +308,7 @@ class PdfPane(QWidget):
         self._updating_page = False
         self._releasing_document = False
         self._zoom_factor = self.DEFAULT_ZOOM_FACTOR
-        self._comparison = False
+        self._comparison = preview
         self._manual_zoom = False
 
         self.document = QPdfDocument(self)
@@ -527,7 +530,10 @@ class PdfPane(QWidget):
         self.search_model.countChanged.connect(self._search_count_changed)
         self._set_document_controls_enabled(False)
         self.replace_button.setVisible(False)
-        self.refresh_browser()
+        if preview:
+            self.back_button.hide()
+        else:
+            self.refresh_browser()
         self._install_interaction_tracking()
         self.set_active(False)
 
@@ -659,10 +665,11 @@ class PdfPane(QWidget):
             or not path.is_file()
         ):
             self._show_error(
-                "This managed PDF is missing. Use Replace to restore it, or "
-                "return to Files."
+                "This PDF is missing. Restore it in the managed library to preview it here."
+                if self.preview else
+                "This managed PDF is missing. Use Replace to restore it, or return to Files."
             )
-            self.replace_button.setVisible(True)
+            self.replace_button.setVisible(not self.preview)
             return False
 
         self.document_state_label.setText("Loading PDF…")
@@ -818,7 +825,7 @@ class PdfPane(QWidget):
 
     def _show_pdf_error(self, error: QPdfDocument.Error) -> None:
         self._show_error(PDF_ERROR_MESSAGES.get(error, PDF_ERROR_MESSAGES[QPdfDocument.Error.Unknown]))
-        self.replace_button.setVisible(True)
+        self.replace_button.setVisible(not self.preview)
 
     def _show_error(self, message: str) -> None:
         self.document_state_label.setText(message)
