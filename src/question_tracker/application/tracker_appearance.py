@@ -19,6 +19,15 @@ class TrackerAppearance:
     label_text_size: int = 10
     label_text_colour: str = "#202124"
     letter_text_size: int = 10
+    question_box_height: int = 0  # Follow the width for existing square preferences.
+    wrapped_row_spacing: int = 0
+    sheet_spacing: int = 4
+    tab_padding: int = 18
+    history_spacing: int = 2
+    sheet_title_size: int = 14
+    sheet_note_size: int = 12
+    label_height: int = 20
+    bookmark_size: int = 12
 
 
 DEFAULT_APPEARANCE = TrackerAppearance()
@@ -32,6 +41,15 @@ _BOUNDS = {
     "letter_text_size": (1, 96),
     "hierarchy_line_thickness": (1, 16),
     "label_text_size": (6, 32),
+    "question_box_height": (0, 256),
+    "wrapped_row_spacing": (0, 96),
+    "sheet_spacing": (0, 128),
+    "tab_padding": (0, 64),
+    "history_spacing": (0, 24),
+    "sheet_title_size": (8, 36),
+    "sheet_note_size": (6, 32),
+    "label_height": (1, 96),
+    "bookmark_size": (4, 48),
 }
 _PREFIX = "trackerAppearance/"
 

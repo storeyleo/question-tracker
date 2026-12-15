@@ -62,8 +62,17 @@ A problem sheet or past paper normally has one main PDF.
 A question set may have zero, one or multiple associated solution/reference
 PDFs.
 
-Solution association is manual initially. Filename-based suggestions may be
-added later.
+Use Tools → Link PDFs for one confirmation table. Suggest unambiguous
+filename matches within a module, ignoring common question and solution
+terms, separators and numeric padding. Preserve existing links and require
+confirmation before adding any. Present suggestions together on explicit
+library refresh or after importing one or more PDFs of a single type.
+Skip conflicting filenames in a batch and report them without replacing files.
+
+Default to one solution per sheet and one sheet per solution. Allow explicit
+additional or shared links. Drag a solution onto a question PDF in the
+managed library to confirm a link. The chain icon beside a linked Tracker
+title opens the ordered solutions editor. Unlinking preserves the PDFs.
 
 If a managed PDF is deleted outside the application, its tracking data should
 remain and the document should be displayed as missing so that the PDF can be
@@ -147,37 +156,22 @@ options to:
 
 ## Question Labels (stored as topics)
 
-Each leaf question may have zero or one flat classification label. The reusable
-topic entities are these labels, not question numbers or structural hierarchy
-headings. Existing topic IDs, per-question-set scope, sort order and colours
-remain. A unique question_topics(question_id) index enforces zero-or-one
-assignment without replacing the existing tables.
+Each leaf question can have multiple reusable labels from its own sheet.
+Migration 009 removes the single-label index and preserves existing assignments.
+Each question and label pair is unique. Selecting a parent in Question Setup
+applies edits to its descendant leaves. Transferring history combines the source
+and destination labels. Splitting a question moves all labels to its first child.
 
-Examples:
+Labels have a title, display order, colour, font size and band height. Auto uses
+Tracker appearance settings. Explicit font sizes range from 6 to 32 pixels,
+and heights range from 1 to 96 pixels. Store overrides with the label.
 
-- Bases
-- Linear Independence
-- Eigenvalues
-
-Headings are manually created and assigned.
-
-Labels have a title and their existing colour. Assigning a new label replaces
-the old assignment atomically; clearing or deleting a label leaves the question
-unlabelled. Labels are reusable across many leaves and are not inherited from
-parents. Selecting parents in the editor still applies the choice to their
-descendant leaves. Structural root/second-level headings remain separate.
-
-In the tracker UI, headings should visually span the questions assigned to
-them.
-
-Topic headings should be reorderable.
-
-Migration 006 retains the assigned topic with lowest sort_order, then stable ID,
-when old data has multiple assignments. Other assignments are removed but every
-topic definition and all tracking data are retained. During history transfers,
-an existing destination label wins; an unlabelled destination receives the
-lowest-sort-order source label. A split transfers the source label to its first
-child. Label editing retains its existing non-undoable service behaviour.
+Tracker and compact Marking show one band per row. A label starts with its
+title at the left edge of each run and restarts on a wrapped row. Only shared
+columns split vertically, in display order. Divide the tallest requested band
+height equally between overlapping labels. Fit text to each slice and show
+all names on hover. Toolbar actions toggle individual labels or clear all.
+Undo restores the precise assignments of every selected question.
 
 ---
 
@@ -261,8 +255,30 @@ Three levels of notes are supported:
 - Question note
 - Attempt note
 
-Question and attempt notes should normally appear only when clicked or hovered
-rather than permanently occupying tracker space.
+Tracker and compact Marking show a folded corner on questions with notes.
+Selection shows the existing note below the box, or above when space is tight.
+Click the note or Note button to edit. Typing starts or appends to a note.
+Keys 1-4 retain marking shortcuts until editing starts. Multiline edits save
+on pause and focus loss, with one undo step per editing session.
+
+Tracker displays the setup General note beside each sheet title. Click to
+edit, Enter or leave to save, Escape to cancel. Empty sheets show an Add note
+hint on hover. Keep the full text accessible when the header is clipped.
+
+Store plain text. Render $inline$ and $$display$$ expressions offline using
+Matplotlib Mathtext in previews, attempt history and Review. Unsupported
+expressions remain visible as source. Keep sheet headers on one line.
+
+In Tracker and compact Marking, Shift-click selects a range in visible
+question order, including wrapped rows of the same sheet. Ctrl-click toggles
+individual boxes. A normal click selects one question. Switching sheets starts
+a new selection. Preserve highlights through tab resizing and bulk actions.
+
+Apply a result, a sheet label, a bookmark type or a note to all selected
+questions in one undo step. Only single marks auto-advance. A partially
+assigned bookmark is added to the remaining questions. When notes differ,
+append shared text on a new line and retain each original. Matching notes
+can be edited together. History applies to one question at a time.
 
 Questions (including parents) may carry multiple independent bookmark types.
 Migration 006 creates UUID-backed Bookmark, Revisit and Important type records
@@ -286,7 +302,15 @@ type. History transfers union all types. Review's Bookmarked filter includes
 any marker, and individual type filters use stored type names. Service APIs
 also query all bookmarked questions or one type independently.
 
-Bookmarks are independent of attempt colour/status.
+Bookmarks are independent of attempt colour/status. Migration 008 gives
+each bookmark type a persistent RGB colour. Bookmark, Revisit and Important
+start blue, amber and red. Users can change a type's colour in Manage bookmark
+types and undo the change. Renaming preserves colour and assignments.
+
+Tracker and compact Marking display up to three overlapping ribbons at the
+top right, in type order, with the first in front. Hovering the square lists
+every assigned type. Keep the square clickable and preserve the note fold.
+Use matching icons in type menus, filters and Review.
 
 ---
 
@@ -319,8 +343,10 @@ line icons, slightly rounded controls, subtle separators, clear keyboard
 focus, and no animations. Preserve the meaning of attempt and label colours.
 Use the shared styles in ui/shell.py throughout the redesign.
 
-The top bar provides Back and Forward, followed by Home, Tracker, Marking
-and Review with icons, text and an active-page indicator. Keep all keyboard
+Place File, Edit, View and Tools at the left, followed by Back and Forward.
+Centre the four icon-only workspace buttons when space permits, with hover
+tooltips, accessible names and an active-page indicator. Keep Undo and Redo
+at the right, disabled when unavailable. Preserve all keyboard
 shortcuts. File contains creation, PDF imports, managed library, exports,
 portable import and library location. Edit contains undo and redo. View
 contains the library toggle, tracker zoom, tracker appearance and theme.
@@ -328,8 +354,8 @@ Tools includes setup, question sets, a fresh marking workspace, group
 creation and library refresh. Everyday PDF controls stay in the viewer.
 
 Start at Home with the managed library open. Remember its width under
-ui/v1/libraryWidth, allow it to be closed and hide it when opening Tracker,
-Marking or Review. Returning to Home does not automatically reopen it.
+ui/v1/libraryWidth. Keep the current open or closed state, tab, expanded
+folders and scroll position when switching workspaces during the session.
 Tracker and Marking independently resume their last workspace,
 including after restart. If a saved choice is unavailable, allow selection
 from Home or the Marking file browsers. A new marking workspace remains
@@ -347,10 +373,15 @@ show the library folder.
 Each year can have optional organisational groups (for example Physics or
 Maths). New Group, Rename and Delete actions manage them. Group names are
 trimmed, non-empty and unique within a year ignoring case. Groups and modules
-are displayed alphabetically; there is no manual ordering in this milestone.
+start in alphabetical order. Drag rows to reorder modules within a year
+or to move them between groups. Save manual order locally.
 
-Drag a module row into a group or Ungrouped within its year. Reject
-cross-year drops and keep dragging separate from clicking, including for
+Drop a module onto another year to move its directory and all contents
+after confirmation. Offer to rename the incoming module on a conflict.
+Match its group by name if possible, otherwise use Ungrouped. Dropping
+directly onto a group overrides automatic matching. Preserve file identities,
+tracking data and tracker tab assignments. Keep dragging separate from
+clicking, including for
 modules awaiting setup. Right-click a module to browse it or change its
 group. Right-click a year or group to create a group. Existing groups also
 offer rename and confirmed deletion.
@@ -366,7 +397,7 @@ session expansion behaviour. An external module/year folder rename changes
 the existing identity; group assignments are not automatically inferred for it.
 
 The optional managed library sidebar is available from every page and
-closes on navigation. Its tabs contain the physical file browser, Needs
+remains in its chosen state on navigation. Its tabs contain the physical file browser, Needs
 setup and All sets. Retain folder expansion, file replacement, setup,
 editing, references, Tracker and Marking routes. Direct filesystem changes
 and PDF imports remain supported.
@@ -390,13 +421,29 @@ completion and mastery details. Tools → Browse and reorder sheets retains the
 library order within categories.
 
 Use compact sheet spacing and a default horizontal gap setting of 2 px.
-Show question numbers and any letters that head further subparts. Omit
+Show question identifiers and any part identifiers that head further subparts. Omit
 the final subpart labels and remove unused heading rows. Put a standalone
-number directly above its square. For groups, place the identifier over
+identifier directly above its square. For groups, place the identifier over
 the first square and extend a grey rule to the right across the group.
 Show full identifiers on hover, including on history strips. View → Tracker
 appearance controls number and letter sizes independently. The existing
 hierarchy heading size preference controls numbers.
+
+View → Tracker appearance offers Compact, Default and Comfortable presets
+and custom sliders with numeric inputs. Preview without saving. Apply or OK
+saves globally and Cancel restores the last applied values. Box height can
+follow width or be set independently. Configure gaps between boxes, rows,
+sheets and history strips, tab padding, strip height, label height, heading
+and note sizes and bookmark size. Share applicable settings with the Marking
+strip. Show general notes beside titles and coloured ribbons on bookmarked
+questions.
+
+Autofit beside Tabs is a persistent toggle, initially off. Allocate spare
+width by total questions and longest sheet per tab, reserving space for
+the widest indivisible group and a 160 px minimum per column. Refit when
+the viewport, zoom, layout or content changes. Allow horizontal scrolling
+if the minimum widths cannot fit. Turning Autofit off restores manual widths.
+Dragging a divider starts from the fitted widths and disables Autofit.
 
 Each tab starts at 15 boxes per row. Drag its right divider to rewrap the
 column in whole-box increments. Save the width in boxes across zoom changes.
@@ -411,7 +458,7 @@ toolbar when there is no visible selection. Keep the selected question above
 it during keyboard navigation. Tracker zoom leaves toolbar controls unchanged.
 
 Render a thin rectangular band for each contiguous run of a label, with
-left-aligned text. Label text size and colour update on Apply and persist in
+left-aligned text. Label text size and colour preview live and persist on Apply in
 the existing QSettings preferences. Text sizes are specified at the default
 60% zoom. History strip thickness reuses the saved attempt_stack_offset
 preference and is bounded to keep the strips thinner than the square.
@@ -438,8 +485,11 @@ its own browser without changing the question being marked.
 
 Side by side opens a second pane with a draggable divider. If the main PDF
 belongs to one sheet with one linked solution, open that solution. Highlight
-multiple candidates in the file browser or allow manual selection when
-there is no match. Keep the current comparison and divider position when
+multiple candidates in the file browser on initial entry. If no solution
+is linked, offer Link solution and Browse files in the empty pane.
+Changing the sheet in the bottom tracker opens its main PDF at the start
+and, in comparison view, its first ordered solution at the start.
+Manual document choices override these until the next sheet change. Keep the current comparison and divider position when
 toggling the second pane off and on. Choosing a different primary document
 in single view clears the old comparison. After restarting, resume in
 single view and load the saved second file when Side by side is turned on.
@@ -485,7 +535,23 @@ Use sheet order by default. Sorting by status puts no-start questions first,
 then incorrect, partial, correct and unattempted. Most recent uses the latest
 attempt time and puts unattempted questions last. Break ties in sheet order.
 
-Show the selected question's note and latest attempt note. Enter or double-click
+The Results column shows the latest attempt as a solid status-coloured square.
+Earlier attempts appear to its right as thinner vertical strokes, newest first
+and oldest on the right. Preserve Tracker's tie-breaking order. Hovering a
+mark shows its result, time and attempt note. Show a count of older attempts
+when space runs out and reveal more as the column widens. Unattempted questions
+remain identifiable. Counts, filtering and sorting use only the latest result.
+
+Show the question note in a single-line Notes column with inline maths. Keep the
+full question note and latest attempt note below the table. In narrow windows
+move the latest attempt date to the selected question detail above the list.
+
+Allow dragging headers to reorder and dragging dividers to resize all columns
+in both Review tables. Save widths and order independently in local preferences.
+Fit untouched columns to available space. Right-click a header to reset that
+table. Changing Review scope, filters or sorting preserves these preferences.
+
+Enter or double-click
 opens Tracker. Both Tracker and Marking open on the selected question. Refresh
 results on return, preserving the module, sheet, filter, sort order, breakdown
 visibility and selected question where available. Filtering is read-only.
@@ -505,22 +571,35 @@ fit, rotation and find (Ctrl+F). Missing or unreadable files must not block
 editing. Unlinked sets retain the full editor width. The preview has its
 own page and zoom state, independent of Marking.
 
+Question Setup has a Counters dialog beside Quick builder. Migration 010
+stores the three choices per sheet. Existing sheets default to numbers,
+lowercase letters and lowercase Roman numerals. Each level supports numbers,
+letters and Roman numerals in either case, or a custom ordered list of
+unique, non-empty comma-separated entries. Letters continue from z to aa.
+Show live previews and refuse to repeat an exhausted custom sequence.
+
+Use the same counters in the grid, Quick builder and editable manual suggestions.
+Skip used root identifiers and restart each child sequence under its parent.
+Changing counters alone preserves existing identifiers. Users can explicitly
+renumber individual levels in display order after confirmation. Save settings
+and renaming together, retaining question IDs and all linked tracking data.
+
 The Add questions grid is open by default. Hover or drag down the Question
-column to preview numbered roots. Move right to add a lettered part and
-right again to add a Roman numeral subpart. Moving down continues at that
+column to preview roots. Move right to add a part and right again to add
+a subpart. Moving down continues at that
 level. Move left before continuing at a higher level. Each row represents
 one markable question. Support the wheel, arrow keys and dragging at the
 edge for long structures. Click, release a drag inside the grid or press
 Enter to append the preview in one transaction. Escape or leaving the grid
-cancels the preview. Use the next unused numbers and preserve existing data.
+cancels the preview. Use the next unused identifiers and preserve existing data.
 Keep individual root, sibling and child commands under Manual. Allow the
 grid to be collapsed for editing the saved hierarchy.
 
 Edits save automatically. The Quick builder
 shows how many markable questions the proposed structure adds before saving.
 Selecting a label row allows renaming, reordering, recolouring or deleting it.
-Ticking a checkbox assigns that label to the selected leaves, replacing any
-previous label. A partial check indicates a mixed selection. Keep the label
+Ticking or clearing a checkbox changes only that label for the selected
+leaves. A partial check indicates a mixed selection. Keep the label
 controls usable before the first question is created.
 
 PDF imports preview the year, module, category and destination name. Keep
@@ -540,9 +619,7 @@ Make clear that the safety copy covers only the database.
 
 ## Responsive layouts and consistency — Phase 6
 
-Keep File, Edit, View and Tools visible as the window narrows. Switch the
-workspace buttons to icons with tooltips and accessible names when the text
-would crowd the menus. Show full titles again when space permits. Elide long
+Keep File, Edit, View and Tools visible as the window narrows. Elide long
 module and sheet names, keeping the full names in tooltips. The library dock
 shares the current theme and provides a read-only, copyable folder path.
 
@@ -563,7 +640,6 @@ Not required for the first build but the architecture should not prevent:
 
 - Configurable colours
 - Configurable keybinds
-- Filename-based solution suggestions
 
 ---
 

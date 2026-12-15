@@ -50,6 +50,8 @@ class Topic:
     title: str
     sort_order: int
     colour: str = DEFAULT_TOPIC_COLOUR
+    font_size: int | None = None
+    band_height: int | None = None
 
 
 @dataclass(frozen=True, slots=True)

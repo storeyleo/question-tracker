@@ -1,4 +1,6 @@
 """Pinned, independently scrolling columns for a module tracker."""
+from math import sqrt
+
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QApplication, QFrame, QHBoxLayout, QInputDialog, QMenu, QMessageBox,
@@ -6,6 +8,9 @@ from PySide6.QtWidgets import (
 )
 
 from question_tracker.ui.shell import NameLabel
+
+
+DIVIDER_WIDTH = 9
 
 
 class TabHeading(NameLabel):
@@ -54,7 +59,7 @@ class Divider(QWidget):
         self.board = board
         self.key = key
         self.origin = None
-        self.setFixedWidth(9)
+        self.setFixedWidth(DIVIDER_WIDTH)
         self.setCursor(Qt.CursorShape.SplitHCursor)
         self.setToolTip("Drag to change the number of boxes per row")
         line = QFrame()
@@ -72,7 +77,10 @@ class Divider(QWidget):
     def mouseMoveEvent(self, event):
         if self.origin is not None:
             steps = round((event.globalPosition().x() - self.origin) / self.board.pitch)
-            self.board.reflow(self.key, self.initial + steps)
+            if steps:
+                self.board.begin_manual_resize()
+            if not self.board.screen.autofit_button.isChecked():
+                self.board.reflow(self.key, self.initial + steps)
 
     def mouseReleaseEvent(self, event):
         if self.origin is not None:
@@ -94,6 +102,7 @@ class TrackerColumns(QWidget):
         self.scrolls = {}
         self.counts = {}
         self.minimums = {}
+        self.weights = {}
         self.syncing = False
         self.sheets = {tab.id: [] for tab in self.model.tabs}
         for sheet in snapshot.question_sets:
@@ -124,20 +133,52 @@ class TrackerColumns(QWidget):
             self.minimums[key] = max((span.end_column - span.start_column + 1
                                       for sheet in self.sheets[key] for span in sheet.parent_spans
                                       if span.depth == 1), default=1)
-            self.reflow(key, tab.boxes)
+            lengths = [len(sheet.columns) for sheet in self.sheets[key]]
+            # Reward both long sheets and a large overall workload, without
+            # letting one very long paper take all the available space.
+            self.weights[key] = sqrt(sum(lengths)) + sqrt(max(lengths, default=0))
             area.verticalScrollBar().valueChanged.connect(lambda _, k=key: self.sync(k))
         layout.addStretch()
+        self.apply_widths()
 
-    def reflow(self, key, boxes):
+    def overhead(self, key):
+        return 2 * self.margin + self.scrolls[key].verticalScrollBar().sizeHint().width()
+
+    def apply_widths(self):
+        if not self.screen.autofit_button.isChecked():
+            for tab in self.model.tabs:
+                self.reflow(tab.id, tab.boxes)
+            return
+        available = self.screen.tracker_scroll.viewport().width() - DIVIDER_WIDTH * len(self.columns)
+        minima = {key: max(160, self.overhead(key) + minimum * self.pitch)
+                  for key, minimum in self.minimums.items()}
+        extra = max(0, available - sum(minima.values()))
+        weights = self.weights if any(self.weights.values()) else dict.fromkeys(minima, 1)
+        total = sum(weights.values())
+        allocated = 0
+        cumulative = 0
+        for key, minimum in minima.items():
+            cumulative += weights[key]
+            share = round(extra * cumulative / total)
+            width = minimum + share - allocated
+            allocated = share
+            self.reflow(key, (width - self.overhead(key)) // self.pitch, width)
+
+    def begin_manual_resize(self):
+        if self.screen.autofit_button.isChecked():
+            # Keep the active handle alive and start from the fitted widths.
+            self.model.save_widths(self.counts)
+            self.screen.autofit_button.setChecked(False)
+
+    def reflow(self, key, boxes, width=None):
         boxes = max(self.minimums[key], boxes)
+        self.columns[key].setFixedWidth(width or max(160, boxes * self.pitch + self.overhead(key)))
         if self.counts.get(key) == boxes:
             return
         self.counts[key] = boxes
         area = self.scrolls[key]
         bar = area.verticalScrollBar()
         position = bar.value()
-        width = boxes * self.pitch + 2 * self.margin + bar.sizeHint().width()
-        self.columns[key].setFixedWidth(max(160, width))
         # Keep the other columns stationary while the scrollbar range changes.
         self.syncing = True
         old = area.takeWidget()
@@ -151,9 +192,10 @@ class TrackerColumns(QWidget):
         area.setWidget(content)
         bar.setValue(position)
         self.syncing = False
-        selected = self.screen.question_cells.get(self.screen.selected_question_id)
-        if selected and area.isAncestorOf(selected):
-            selected.set_selected(True)
+        for question_id in self.screen.selection.ids:
+            selected = self.screen.question_cells.get(question_id)
+            if selected and area.isAncestorOf(selected):
+                selected.set_selected(True)
 
     def sync(self, key):
         source = self.scrolls[key].verticalScrollBar()
@@ -222,6 +264,7 @@ class TrackerColumns(QWidget):
         return button
 
     def reset_width(self, key):
+        self.begin_manual_resize()
         self.model.resize(key, 15)
         self.reflow(key, 15)
 

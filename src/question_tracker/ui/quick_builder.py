@@ -6,6 +6,7 @@ from PySide6.QtWidgets import (
 )
 
 from question_tracker.application.tracking_service import TrackingError, TrackingService
+from question_tracker.domain.questions import next_root_labels
 from question_tracker.ui.dialogs import dialog_layout, divider, form_layout, hint, primary
 
 
@@ -20,9 +21,13 @@ class QuickBuilderDialog(QDialog):
         self.question_set_id = question_set_id
         self.setWindowTitle("Quick question builder")
         self.resize(500, 490)
+        roots, parts, subparts = service.question_counters(question_set_id)
+        self.roots = next_root_labels(service.list_questions(question_set_id), 100, roots)
+        self.parts = parts.available(26)
+        self.subparts = subparts.available(20)
         self.main_count = QSpinBox()
         self.main_count.setButtonSymbols(QSpinBox.ButtonSymbols.PlusMinus)
-        self.main_count.setRange(1, 100)
+        self.main_count.setRange(int(bool(self.roots)), len(self.roots))
         self.main_count.setObjectName("mainQuestionCount")
         self.tree = QTreeWidget()
         self.tree.setHeaderLabels(["Question", "Subquestions"])
@@ -39,7 +44,7 @@ class QuickBuilderDialog(QDialog):
         close = QPushButton("Cancel")
         close.clicked.connect(self.reject)
         layout = dialog_layout(self, "Quick builder",
-            "Add new questions using the next unused numbers. Existing questions stay in place.")
+            "Add new questions using this sheet's counters. Existing questions stay in place.")
         layout.addLayout(form)
         layout.addWidget(self.tree, 1)
         layout.addWidget(divider())
@@ -49,8 +54,12 @@ class QuickBuilderDialog(QDialog):
         footer.addWidget(close)
         footer.addWidget(self.build_button)
         layout.addLayout(footer)
-        self.main_count.valueChanged.connect(self._resize_roots)
         self.main_count.setValue(6)
+        self.main_count.valueChanged.connect(self._resize_roots)
+        self._resize_roots(self.main_count.value())
+        if not self.roots:
+            self.build_button.setEnabled(False)
+            self.summary.setText("Extend the list in Counters.")
 
     def _resize_roots(self, count: int) -> None:
         while len(self.child_counts) > count:
@@ -59,11 +68,11 @@ class QuickBuilderDialog(QDialog):
             self.grandchild_counts.pop()
         while len(self.child_counts) < count:
             index = len(self.child_counts)
-            item = QTreeWidgetItem([f"New question {index + 1}"])
+            item = QTreeWidgetItem([f"Question {self.roots[index]}"])
             self.tree.addTopLevelItem(item)
             spin = QSpinBox()
             spin.setButtonSymbols(QSpinBox.ButtonSymbols.PlusMinus)
-            spin.setRange(0, 26)
+            spin.setRange(0, len(self.parts))
             self.tree.setItemWidget(item, 1, spin)
             self.child_counts.append(spin)
             self.grandchild_counts.append([])
@@ -80,15 +89,24 @@ class QuickBuilderDialog(QDialog):
             item.takeChild(len(spins) - 1)
             spins.pop()
         while len(spins) < count:
-            child = QTreeWidgetItem([f"Part {chr(ord('a') + len(spins))}"])
+            child = QTreeWidgetItem([f"Part {self.parts[len(spins)]}"])
             item.addChild(child)
             spin = QSpinBox()
             spin.setButtonSymbols(QSpinBox.ButtonSymbols.PlusMinus)
-            spin.setRange(0, 20)
-            spin.valueChanged.connect(self._update_summary)
+            spin.setRange(0, len(self.subparts))
+            spin.valueChanged.connect(
+                lambda n, child=child, part=self.parts[len(spins)]: self._show_subparts(child, part, n)
+            )
             spins.append(spin)
             self.tree.setItemWidget(child, 1, spin)
         item.setExpanded(True)
+        self._update_summary()
+
+    def _show_subparts(self, child, part, count):
+        values = ", ".join(self.subparts[:count])
+        text = f"Part {part}" + (f"   {values}" if values else "")
+        child.setText(0, text)
+        child.setToolTip(0, text)
         self._update_summary()
 
     def _update_summary(self):

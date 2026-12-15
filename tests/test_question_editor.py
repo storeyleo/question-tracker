@@ -144,7 +144,7 @@ def test_valid_setup_can_be_finished_from_editor(
     assert saved.general_note == "Review on Friday"
 
 
-def test_question_details_and_replacement_label_are_saved(
+def test_question_details_and_multiple_labels_are_saved(
     qtbot, tracking_service: TrackingService
 ) -> None:
     question_set = _new_set(tracking_service)
@@ -163,7 +163,7 @@ def test_question_details_and_replacement_label_are_saved(
     assert saved_question.note == "Useful substitution"
     assert saved_question.bookmarked is True
     assert set(tracking_service.topic_ids_for_question(question.id)) == {
-        second_topic.id,
+        first_topic.id, second_topic.id,
     }
 
 
@@ -253,7 +253,7 @@ def test_shift_range_containing_parents_can_receive_topic(
         assert tracking_service.topic_ids_for_question(leaf.id) == (topic.id,)
 
 
-def test_single_label_badge_replacement_colour_and_clearing_refresh_immediately(
+def test_multiple_label_badges_colour_and_clearing_refresh_immediately(
     qtbot, monkeypatch, tracking_service: TrackingService
 ) -> None:
     question_set = _new_set(tracking_service)
@@ -266,14 +266,14 @@ def test_single_label_badge_replacement_colour_and_clearing_refresh_immediately(
     assert tracking_service.get_question_label(question.id) is None
     assert dialog.findChild(QLabel, f"topicBadge-{question.id}-{first.id}") is None
     assert dialog.findChild(QLabel, f"topicBadge-{question.id}-{second.id}") is None
-    # Use the editor's assignment action, which calls set_question_labels and
+    # Use the editor's assignment action, which calls set_topic_assignments and
     # refreshes badges synchronously; no manual refresh hides a UI regression.
     dialog.assignment_list.item(0).setCheckState(Qt.CheckState.Checked)
     assert tracking_service.get_question_label(question.id).id == first.id
     assert dialog.findChild(QLabel, f"topicBadge-{question.id}-{first.id}")
     dialog.assignment_list.item(1).setCheckState(Qt.CheckState.Checked)
-    assert tracking_service.get_question_label(question.id).id == second.id
-    assert dialog.findChild(QLabel, f"topicBadge-{question.id}-{first.id}") is None
+    assert tracking_service.topic_ids_for_question(question.id) == (first.id, second.id)
+    assert dialog.findChild(QLabel, f"topicBadge-{question.id}-{first.id}")
     assert dialog.findChild(QLabel, f"topicBadge-{question.id}-{second.id}")
     monkeypatch.setattr(
         QColorDialog, "getColor", lambda *args, **kwargs: QColor("#112233")
@@ -287,6 +287,8 @@ def test_single_label_badge_replacement_colour_and_clearing_refresh_immediately(
     assert "color: #FFFFFF" in badge.styleSheet()
 
     dialog.assignment_list.item(1).setCheckState(Qt.CheckState.Unchecked)
+    assert tracking_service.topic_ids_for_question(question.id) == (first.id,)
+    dialog.assignment_list.item(0).setCheckState(Qt.CheckState.Unchecked)
     assert tracking_service.get_question_label(question.id) is None
     assert dialog.findChild(QLabel, f"topicBadge-{question.id}-{first.id}") is None
     assert dialog.findChild(QLabel, f"topicBadge-{question.id}-{second.id}") is None
@@ -438,3 +440,26 @@ def test_home_refresh_rescans_manually_added_pdfs(
     assert home.question_set_list.count() == 1
     assert "New sheet" in home.question_set_list.item(0).text()
     assert "Needs setup" in home.question_set_list.item(0).text()
+
+
+def test_label_sizes_are_per_label_and_reset_to_auto(qtbot, tracking_service):
+    service = tracking_service
+    sheet = _new_set(service)
+    first = service.create_topic(sheet.id, "Forces")
+    second = service.create_topic(sheet.id, "Motion")
+    dialog = QuestionEditorDialog(service, sheet.id)
+    qtbot.addWidget(dialog)
+    dialog.label_font_size.setValue(14)
+    dialog.label_height.setValue(32)
+    dialog.topic_list.setCurrentRow(1)
+    assert dialog.label_height.text() == "Auto"
+    assert dialog.label_font_size.text() == "Auto"
+    assert service.get_topic(second.id) == second
+    dialog.topic_list.setCurrentRow(0)
+    assert dialog.label_font_size.value() == 14
+    assert dialog.label_height.value() == 32
+    assert service.get_topic(first.id).font_size == 14
+    assert service.get_topic(first.id).band_height == 32
+    dialog.label_font_size.setValue(dialog.label_font_size.minimum())
+    dialog.label_height.setValue(dialog.label_height.minimum())
+    assert service.get_topic(first.id) == first

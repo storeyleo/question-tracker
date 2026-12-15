@@ -3,8 +3,8 @@ from __future__ import annotations
 from collections.abc import Callable
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtGui import QAction
+from PySide6.QtCore import QMimeData, Qt, QTimer, Signal
+from PySide6.QtGui import QAction, QDrag
 from PySide6.QtWidgets import (
     QDialog,
     QFileDialog,
@@ -31,19 +31,21 @@ from question_tracker.application.home_view import (
     ModuleSummary,
     build_home_snapshot,
 )
-from question_tracker.application.library_service import LibraryError, LibraryService
+from question_tracker.application.library_service import DestinationConflictError, LibraryError, LibraryService
 from question_tracker.application.tracking_service import TrackingService
 from question_tracker.domain.library import (
     DocumentType,
     FileAvailability,
     FileRole,
+    LibraryModule,
     ManagedFile,
 )
 from question_tracker.domain.tracking import QuestionSet, SetupState
 from question_tracker.paths import ApplicationPaths
 from question_tracker.ui.import_dialog import ImportPdfDialog
 from question_tracker.ui.file_recovery import confirm_pdf_replacement
-from question_tracker.ui.reference_dialog import ReferenceDialog
+from question_tracker.application.solution_links import SolutionLinks
+from question_tracker.ui.reference_dialog import LinkPdfsDialog, ReferenceDialog
 from question_tracker.ui.layout_spacing import (
     PAGE_MARGIN,
     compact_layout,
@@ -56,8 +58,52 @@ from question_tracker.ui.shell import NameDisclosure, NameLabel
 from question_tracker.ui.module_organisation import ModuleDropArea, ModuleRow
 
 
+class LibraryLinkBrowser(ManagedPdfBrowser):
+    """Internal copy-action drag. Never let the tree move or delete file items."""
+    link_requested = Signal(str, str)
+    mime_type = "application/x-question-tracker-solution"
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.setDragEnabled(True)
+        self.setAcceptDrops(True)
+        self.setDragDropMode(self.DragDropMode.DragDrop)
+        self.setAutoExpandDelay(500)
+
+    def startDrag(self, actions):
+        key = self.selected_file_id()
+        if key and self.library_service.get_file(key).document_type == DocumentType.SOLUTION:
+            mime = QMimeData()
+            mime.setData(self.mime_type, key.encode())
+            drag = QDrag(self)
+            drag.setMimeData(mime)
+            drag.setPixmap(self.viewport().grab(self.visualItemRect(self.currentItem())))
+            drag.exec(Qt.DropAction.CopyAction)
+
+    def dragEnterEvent(self, event):
+        if event.source() is self and event.mimeData().hasFormat(self.mime_type):
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def dragMoveEvent(self, event):
+        if event.source() is self:
+            super().dragMoveEvent(event)
+            event.acceptProposedAction()
+
+    def dropEvent(self, event):
+        item = self.itemAt(event.position().toPoint())
+        if event.source() is self and item and item.data(0, self.FILE_ID_ROLE):
+            key = bytes(event.mimeData().data(self.mime_type)).decode()
+            event.acceptProposedAction()
+            self.link_requested.emit(key, item.data(0, self.FILE_ID_ROLE))
+        else:
+            event.ignore()
+
+
 class HomeScreen(QWidget):
     """The module directory and the library tools hosted by the shell."""
+    links_changed = Signal()
     library_requested = Signal(int)
     structure_changed = Signal()
 
@@ -88,7 +134,7 @@ class HomeScreen(QWidget):
         self.snapshot = HomeSnapshot((), (), ())
         self.module_cards: dict[tuple[str, str], ModuleRow] = {}
         self.refresh_action = QAction("Refresh library", self)
-        self.refresh_action.triggered.connect(self.refresh)
+        self.refresh_action.triggered.connect(self._refresh_and_suggest)
         self.marking_action = QAction("New marking workspace", self)
         self.marking_action.setEnabled(open_marking is not None)
         self.marking_action.triggered.connect(lambda: open_marking(None))
@@ -123,10 +169,11 @@ class HomeScreen(QWidget):
         self.module_card_layout.addWidget(heading)
         self.module_scroll.setFrameShape(QFrame.Shape.NoFrame)
 
-        self.library_browser = ManagedPdfBrowser(
+        self.library_browser = LibraryLinkBrowser(
             self.library_service,
             expanded_roots=expanded_roots if expanded_roots is not None else set(),
         )
+        self.library_browser.link_requested.connect(self._drop_solution)
         self.library_browser.setObjectName("homeLibraryBrowser")
         self.library_browser.currentItemChanged.connect(
             self._browser_selection_changed
@@ -250,6 +297,8 @@ class HomeScreen(QWidget):
 
     def refresh(self) -> None:
         selected_id = self._selected_question_set_id()
+        positions = [(view.verticalScrollBar(), view.verticalScrollBar().value())
+                     for view in (self.library_browser, self.needs_setup_tree, self.question_set_list)]
         try:
             scan_result = self.library_service.refresh()
             folders = self.library_service.list_folders()
@@ -267,6 +316,8 @@ class HomeScreen(QWidget):
         )
         self._populate_needs_setup()
         self._populate_question_sets(selected_id)
+        for bar, value in positions:
+            bar.setValue(value)
         self._browser_selection_changed(self.library_browser.currentItem(), None)
 
     def open_selected_question_set(self) -> None:
@@ -300,7 +351,9 @@ class HomeScreen(QWidget):
             hint.setWordWrap(True)
             self.module_card_layout.addWidget(hint)
         for year in sorted(years, key=str.casefold):
-            section = QWidget()
+            section = ModuleDropArea(year, None)
+            section.year_target = True
+            section.module_dropped.connect(self._drop_module)
             layout = QVBoxLayout(section)
             compact_layout(layout)
             contents = QWidget(section)
@@ -313,12 +366,13 @@ class HomeScreen(QWidget):
             layout.addWidget(heading)
             layout.addWidget(contents)
             year_groups = [g for g in groups if g.year_key == year.casefold()]
+            order = self._ordered_modules(year)
             summaries = sorted((s for s in self.snapshot.modules if s.module.year_name == year),
-                               key=lambda s: s.module.module_name.casefold())
+                               key=lambda s: order.index(s.module.module_name))
             for group in [*year_groups, None]:
                 group_id = group.id if group else None
                 area = ModuleDropArea(year, group_id)
-                area.module_dropped.connect(self._assign_module_group)
+                area.module_dropped.connect(self._drop_module)
                 self.module_sections[(year, group_id)] = area
                 column = QVBoxLayout(area)
                 compact_layout(column)
@@ -439,6 +493,70 @@ class HomeScreen(QWidget):
             QMessageBox.StandardButton.Cancel,
         ) == QMessageBox.StandardButton.Yes:
             self._group_change(lambda: self.module_groups.delete(group.id))
+
+    def _order_key(self, year):
+        return "ui/v1/home/order/" + year.casefold().encode().hex()
+
+    def _ordered_modules(self, year):
+        names = [s.module.module_name for s in self.snapshot.modules if s.module.year_name == year]
+        saved = self.preferences.settings.value(self._order_key(year), [], type=list)
+        rank = {name: i for i, name in enumerate(saved)}
+        return sorted(names, key=lambda name: (rank.get(name, len(rank)), name.casefold()))
+
+    def _drop_module(self, module, area, before):
+        if module not in {s.module for s in self.snapshot.modules} or module == before:
+            return
+        year = area.year
+        group_id = area.group_id
+        order = self._ordered_modules(year)
+        name = module.module_name
+        if year == module.year_name:
+            order.remove(name)
+            try:
+                self.module_groups.assign(module, group_id)
+            except ModuleGroupError as error:
+                QMessageBox.warning(self, "Module organisation", str(error))
+                return
+        else:
+            groups, assignments = self.module_groups.snapshot()
+            # A year heading keeps a matching group. Dropping on an explicit
+            # group or Ungrouped instead honours that choice.
+            if area.year_target or not any(g.year_key == year.casefold() for g in groups):
+                current = assignments.get((module.year_name.casefold(), name.casefold()))
+                old = next((g for g in groups if g.id == current), None)
+                group_id = next((g.id for g in groups if old and g.year_key == year.casefold()
+                                 and g.name.casefold() == old.name.casefold()), None)
+                before = None
+            group_name = next((g.name for g in groups if g.id == group_id), "Ungrouped")
+            conflict = name.casefold() in {n.casefold() for n in order}
+            while True:
+                if conflict:
+                    name, ok = QInputDialog.getText(self, "Rename incoming module",
+                        f"A module or saved data already exists in {year}. Choose another name.", text=name)
+                    if not ok:
+                        return
+                answer = QMessageBox.question(self, "Move module",
+                    f"Move {module.year_name} / {module.module_name} and all its files to "
+                    f"{year} / {name}?\n\nGroup: {group_name}",
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+                    QMessageBox.StandardButton.Cancel)
+                if answer != QMessageBox.StandardButton.Yes:
+                    return
+                try:
+                    self.library_service.move_module(module, LibraryModule(year, name), group_id)
+                    break
+                except DestinationConflictError:
+                    conflict = True
+                except LibraryError as error:
+                    QMessageBox.warning(self, "Move module", str(error))
+                    return
+            previous = self._ordered_modules(module.year_name)
+            previous.remove(module.module_name)
+            self.preferences.settings.setValue(self._order_key(module.year_name), previous)
+        index = order.index(before.module_name) if before else len(order)
+        order.insert(index, name)
+        self.preferences.settings.setValue(self._order_key(year), order)
+        QTimer.singleShot(0, self, self.refresh if year != module.year_name else self._populate_module_cards)
 
     def _assign_module_group(self, module, group_id) -> None:
         # Accept only identities represented by the current Home snapshot.
@@ -608,6 +726,46 @@ class HomeScreen(QWidget):
         question_set = self._question_set_for_file(self._selected_managed_file())
         if question_set is not None:
             ReferenceDialog(self.library_service, question_set.id, self).exec()
+            self.links_changed.emit()
+
+    def _drop_solution(self, solution_id, main_id):
+        sheets = self.library_service.question_sets_for_file(main_id, FileRole.MAIN)
+        if len(sheets) != 1:
+            return
+        sheet = sheets[0]
+        links = SolutionLinks(self.library_service)
+        if solution_id in links.links.get(sheet.id, ()):
+            return
+        multiple = bool(links.links.get(sheet.id) or solution_id in links.used)
+        prompt = f"Link {links.solutions[solution_id].relative_path.name} to {sheet.display_name}?"
+        if multiple:
+            prompt += "\nThis adds another link and keeps all existing links."
+        if QMessageBox.question(self, "Link solution", prompt, QMessageBox.StandardButton.Yes |
+                                QMessageBox.StandardButton.Cancel, QMessageBox.StandardButton.Cancel
+                                ) == QMessageBox.StandardButton.Yes:
+            try:
+                links.apply([(sheet.id, solution_id)], allow_multiple=multiple)
+            except LibraryError as error:
+                QMessageBox.warning(self, "Link solution", str(error))
+                return
+            self.links_changed.emit()
+
+    def _refresh_and_suggest(self):
+        self.refresh()
+        self.link_pdfs(suggestions_only=True)
+
+    def link_pdfs(self, *, suggestions_only=False, imported=None):
+        links = SolutionLinks(self.library_service)
+        proposed = None
+        if suggestions_only:
+            proposed = {s: f for s, f in links.suggestions.items()
+                        if imported is None or f in imported or links.main[s].id in imported}
+            if not proposed:
+                return
+        dialog = LinkPdfsDialog(links, self.window(), proposed=proposed)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            self.links_changed.emit()
+        dialog.deleteLater()
 
     def _replace_browser_file(self) -> None:
         managed_file = self._selected_managed_file()
@@ -629,8 +787,10 @@ class HomeScreen(QWidget):
 
     def _open_import_dialog(self, document_type: DocumentType) -> None:
         dialog = ImportPdfDialog(self.library_service, document_type, self)
-        if dialog.exec() == QDialog.DialogCode.Accepted:
+        accepted = dialog.exec() == QDialog.DialogCode.Accepted
+        if accepted or dialog.imported_files:
             self.refresh()
+            self.link_pdfs(suggestions_only=True, imported={file.id for file in dialog.imported_files})
 
     def _create_year(self) -> None:
         name, accepted = QInputDialog.getText(self, "Create Year", "Year name")

@@ -39,6 +39,9 @@ def test_tracker_appearance_defaults(settings):
         "hierarchy_line_thickness": 1,
         "label_text_size": 10,
         "label_text_colour": "#202124",
+        "question_box_height": 0, "wrapped_row_spacing": 0, "sheet_spacing": 4,
+        "tab_padding": 18, "history_spacing": 2, "sheet_title_size": 14,
+        "sheet_note_size": 12, "label_height": 20, "bookmark_size": 12,
     }
     assert load_tracker_appearance(settings) == DEFAULT_APPEARANCE
     assert TRACKER_METRICS.stack_width == 58
@@ -51,7 +54,7 @@ def test_all_appearance_settings_round_trip(settings):
     save_tracker_appearance(appearance, settings)
     reopened = QSettings(settings.fileName(), QSettings.Format.IniFormat)
     assert load_tracker_appearance(reopened) == appearance
-    assert len(reopened.allKeys()) == 8
+    assert len(reopened.allKeys()) == len(fields(TrackerAppearance))
 
 
 def test_reset_restores_only_appearance_defaults(settings):
@@ -73,8 +76,8 @@ def test_malformed_values_fall_back(settings, malformed):
 @pytest.mark.parametrize(
     ("raw", "expected"),
     [
-        ("-100", TrackerAppearance(1, 0, 0, 1, 1, 6, letter_text_size=1)),
-        ("999999999999999999999999", TrackerAppearance(256, 128, 64, 96, 16, 32, letter_text_size=96)),
+        ("-100", TrackerAppearance(1, 0, 0, 1, 1, 6, "#202124", 1, 0, 0, 0, 0, 0, 8, 6, 1, 4)),
+        ("999999999999999999999999", TrackerAppearance(256, 128, 64, 96, 16, 32, "#202124", 96, 256, 96, 128, 64, 24, 36, 32, 96, 48)),
     ],
 )
 def test_out_of_range_values_are_clamped(settings, raw, expected):
@@ -131,7 +134,7 @@ def test_tracker_consumes_settings_and_shared_cells_keep_defaults(
     assert heading.font().pixelSize() == appearance.hierarchy_heading_text_size
     assert heading.line_thickness == scaled(appearance.hierarchy_line_thickness)
 
-    # Marking constructs these shared cells without an appearance argument.
+    # Shared cells constructed without an appearance argument retain their defaults.
     compact_cell = QuestionCell(cell.column, 0.65)
     qtbot.addWidget(compact_cell)
     compact_button = compact_cell.findChild(QPushButton, f"attemptButton-{attempts[1].id}")

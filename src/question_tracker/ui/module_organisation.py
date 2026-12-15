@@ -3,7 +3,7 @@ import json
 
 from PySide6.QtCore import QMimeData, Qt, Signal
 from PySide6.QtGui import QDrag
-from PySide6.QtWidgets import QApplication, QWidget
+from PySide6.QtWidgets import QApplication, QFrame, QWidget
 
 from question_tracker.domain.library import LibraryModule
 from question_tracker.ui.shell import NameButton
@@ -28,19 +28,23 @@ def read_module(mime: QMimeData) -> LibraryModule | None:
 
 
 class ModuleDropArea(QWidget):
-    module_dropped = Signal(object, object)
+    module_dropped = Signal(object, object, object)
 
     def __init__(self, year: str, group_id: str | None, parent=None):
         super().__init__(parent)
         self.year = year
+        self.year_target = False
         self.group_id = group_id
         self.setAcceptDrops(True)
+        self.indicator = QFrame(self)
+        self.indicator.setStyleSheet("background: palette(text);")
+        self.indicator.hide()
         self.setProperty("moduleGroupId", group_id or "")
         self.setProperty("yearName", year)
 
     def accepts(self, mime):
         module = read_module(mime)
-        return module is not None and module.year_name.casefold() == self.year.casefold()
+        return bool(module and self.year and module.year_name)
 
     def dragEnterEvent(self, event):
         if self.accepts(event.mimeData()):
@@ -51,6 +55,23 @@ class ModuleDropArea(QWidget):
 
     def dragMoveEvent(self, event):
         self.dragEnterEvent(event)
+        if event.isAccepted():
+            self._position(event)
+
+    def _position(self, event):
+        rows = [row for row in self.findChildren(ModuleRow) if row.isVisibleTo(self)]
+        rows.sort(key=lambda row: row.mapTo(self, row.rect().center()).y())
+        before = next((row for row in rows if event.position().y() <
+                       row.mapTo(self, row.rect().center()).y()), None)
+        y = (before.mapTo(self, before.rect().topLeft()).y() if before else self.height() - 2)
+        self.indicator.setGeometry(0, y, self.width(), 2)
+        self.indicator.raise_()
+        self.indicator.show()
+        return before.module if before else None
+
+    def dragLeaveEvent(self, event):
+        self.indicator.hide()
+        event.accept()
 
     def dropEvent(self, event):
         if not self.accepts(event.mimeData()):
@@ -58,7 +79,9 @@ class ModuleDropArea(QWidget):
             return
         event.setDropAction(Qt.DropAction.MoveAction)
         event.accept()
-        self.module_dropped.emit(read_module(event.mimeData()), self.group_id)
+        before = self._position(event)
+        self.indicator.hide()
+        self.module_dropped.emit(read_module(event.mimeData()), self, before)
 
 
 class ModuleRow(NameButton):

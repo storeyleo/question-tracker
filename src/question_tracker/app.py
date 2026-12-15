@@ -79,6 +79,12 @@ class MainWindow(QMainWindow):
         self.undo_action = self.undo_stack.createUndoAction(self, "Undo")
         self.redo_action = self.undo_stack.createRedoAction(self, "Redo")
         edit.addActions([self.undo_action, self.redo_action])
+        for name, action in (("Undo", self.undo_action), ("Redo", self.redo_action)):
+            button = buttons[name]
+            button.clicked.connect(action.trigger)
+            action.enabledChanged.connect(button.setEnabled)
+        self.undo_stack.canUndoChanged.connect(self._update_edit_menu)
+        self.undo_stack.canRedoChanged.connect(self._update_edit_menu)
         edit.aboutToShow.connect(self._update_edit_menu)
         view.addAction(self.library_dock.toggleViewAction())
         self.library_dock.visibilityChanged.connect(self._dock_visibility_changed)
@@ -114,7 +120,7 @@ class MainWindow(QMainWindow):
         self.bar.apply_theme(dark)
 
     def _update_edit_menu(self):
-        active = isinstance(self.centralWidget(), (TrackerScreen, MarkingWorkspace))
+        active = self.history.current.screen in ("tracker", "marking", "file_marking")
         self.undo_action.setEnabled(active and self.undo_stack.canUndo())
         self.redo_action.setEnabled(active and self.undo_stack.canRedo())
 
@@ -153,6 +159,8 @@ class MainWindow(QMainWindow):
         self.tools_menu.addAction(self.home.marking_action)
         self.tools_menu.addSeparator()
         self.tools_menu.addAction(self.home.create_group_action)
+        self.tools_menu.addAction("Link PDFs…", lambda: self.home.link_pdfs())
+        self.home.links_changed.connect(self._links_changed)
         self.tools_menu.addAction(self.home.refresh_action)
         data_menu = self.file_menu
         data_menu.clear()
@@ -170,6 +178,13 @@ class MainWindow(QMainWindow):
         widget = self.centralWidget()
         if isinstance(widget, TrackerScreen):
             widget.show_sheet_browser()
+
+    def _links_changed(self):
+        screen = self.centralWidget()
+        if isinstance(screen, TrackerScreen):
+            screen.refresh_current()
+        elif isinstance(screen, MarkingWorkspace):
+            screen.refresh_links()
 
     def _show_library(self, index):
         self.library_dock.show()
@@ -323,8 +338,7 @@ class MainWindow(QMainWindow):
             self.takeCentralWidget()
             self.home.setParent(self)
             self.home.hide()
-        if destination.screen != "home":
-            self.library_dock.hide()
+        self._update_edit_menu()
 
     def navigate(self, offset: int) -> None:
         self._capture_destination()
@@ -478,6 +492,7 @@ class MainWindow(QMainWindow):
                 parent=self,
             )
         )
+        self.centralWidget().setMinimumWidth(400 if self.library_dock.isVisible() else 0)
         self.centralWidget().back_button.hide()
 
     def show_marking(
@@ -501,6 +516,7 @@ class MainWindow(QMainWindow):
             )
         )
         workspace = self.centralWidget()
+        workspace.setMinimumWidth(400 if self.library_dock.isVisible() else 0)
         if documents is not None:
             workspace.restore_documents(documents, side_by_side=side_by_side)
         workspace.back_button.setVisible(on_back is not None)

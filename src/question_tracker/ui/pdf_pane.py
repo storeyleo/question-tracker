@@ -80,6 +80,15 @@ class ManagedPdfBrowser(QTreeWidget):
         )
         self.itemActivated.connect(self._activate_item)
         self.itemClicked.connect(self._item_clicked)
+        if expanded_roots is not None:
+            self.itemCollapsed.connect(self._remember_collapse)
+
+    def _remember_collapse(self, item):
+        path = _item_relative_path(item, self.FOLDER_PATH_ROLE)
+        if path:
+            # An explicit collapse overrides an earlier Expand all on an ancestor.
+            for size in range(1, len(path) + 1):
+                self.expanded_roots.discard(path[:size])
 
     def populate(
         self,

@@ -7,7 +7,7 @@ from uuid import uuid4
 
 from question_tracker.domain.questions import (
     next_root_labels,
-    roman_label,
+    QuestionCounter,
     MAX_QUESTION_DEPTH,
     Question,
     QuestionStructureError,
@@ -34,7 +34,7 @@ from question_tracker.domain.tracking import (
 from question_tracker.persistence.database import Database
 from question_tracker.persistence.tracking_repository import TrackingRepository
 from question_tracker.persistence.bookmark_repository import BookmarkRepository
-from question_tracker.domain.bookmarks import BookmarkType
+from question_tracker.domain.bookmarks import BOOKMARK_COLOURS, BookmarkType
 
 
 class TrackingError(RuntimeError):
@@ -390,7 +390,8 @@ class TrackingService:
         name = _required_text(name, "Bookmark type name")
         with self.database.transaction() as connection:
             repo = BookmarkRepository(connection)
-            item = BookmarkType(str(uuid4()), name, max((t.sort_order for t in repo.types()), default=-1) + 1)
+            order = max((t.sort_order for t in repo.types()), default=-1) + 1
+            item = BookmarkType(str(uuid4()), name, order, BOOKMARK_COLOURS[order % len(BOOKMARK_COLOURS)])
             try:
                 repo.save_type(item)
             except sqlite3.IntegrityError as error:
@@ -404,12 +405,27 @@ class TrackingService:
             old = next((t for t in repo.types() if t.id == type_id), None)
             if old is None:
                 raise NotFoundError("Bookmark type not found")
-            item = BookmarkType(old.id, name, old.sort_order)
+            item = BookmarkType(old.id, name, old.sort_order, old.colour)
             try:
                 repo.save_type(item)
             except sqlite3.IntegrityError as error:
                 raise ValidationError("Bookmark type names must be unique") from error
             return item
+
+    def set_bookmark_colour(self, type_id: str, colour: str) -> BookmarkType:
+        colour = _validated_colour(colour, "Bookmark")
+        with self.database.transaction() as connection:
+            repo = BookmarkRepository(connection)
+            old = next((t for t in repo.types() if t.id == type_id), None)
+            if old is None:
+                raise NotFoundError("Bookmark type not found")
+            item = BookmarkType(old.id, old.name, old.sort_order, colour)
+            repo.save_type(item)
+            return item
+
+    def bookmarks_for_sheet(self, sheet_id: str) -> dict[str, tuple[BookmarkType, ...]]:
+        with self.database.read() as connection:
+            return BookmarkRepository(connection).for_sheet(sheet_id)
 
     def delete_bookmark_type(self, type_id: str) -> None:
         with self.database.transaction() as connection:
@@ -526,7 +542,7 @@ class TrackingService:
         colour: str = DEFAULT_TOPIC_COLOUR,
     ) -> Topic:
         clean_title = _required_text(title, "Topic title")
-        clean_colour = _topic_colour(colour)
+        clean_colour = _validated_colour(colour, "Topic")
         with self.database.transaction() as connection:
             repository = TrackingRepository(connection)
             _require_question_set(repository, question_set_id)
@@ -572,11 +588,21 @@ class TrackingService:
             return _require_topic(repository, topic_id)
 
     def set_topic_colour(self, topic_id: str, colour: str) -> Topic:
-        clean_colour = _topic_colour(colour)
+        clean_colour = _validated_colour(colour, "Topic")
         with self.database.transaction() as connection:
             repository = TrackingRepository(connection)
             _require_topic(repository, topic_id)
             repository.update_topic_colour(topic_id, clean_colour)
+            return _require_topic(repository, topic_id)
+
+    def set_topic_sizes(self, topic_id: str, font_size: int | None, band_height: int | None) -> Topic:
+        for value, low, high, name in ((font_size, 6, 32, "Font size"), (band_height, 1, 96, "Height")):
+            if value is not None and (type(value) is not int or not low <= value <= high):
+                raise ValidationError(f"{name} must be between {low} and {high} pixels")
+        with self.database.transaction() as connection:
+            repository = TrackingRepository(connection)
+            _require_topic(repository, topic_id)
+            repository.update_topic_sizes(topic_id, font_size, band_height)
             return _require_topic(repository, topic_id)
 
     def list_topics(self, question_set_id: str) -> tuple[Topic, ...]:
@@ -598,28 +624,15 @@ class TrackingService:
             return _require_topic(TrackingRepository(connection), topic_id)
 
     def assign_topic(self, question_id: str, topic_id: str) -> None:
-        """Compatibility alias: assigning replaces the question's previous label."""
-        self.set_question_label(question_id, topic_id)
+        self.set_topic_assignments((question_id,), topic_id, True)
 
     def get_question_label(self, question_id: str) -> Topic | None:
         ids = self.topic_ids_for_question(question_id)
         return self.get_topic(ids[0]) if ids else None
 
     def set_question_label(self, question_id: str, label_id: str | None) -> None:
-        with self.database.transaction() as connection:
-            repository = TrackingRepository(connection)
-            question = _require_question(repository, question_id)
-            if label_id is None:
-                for current in repository.topic_ids_for_question(question_id):
-                    repository.remove_topic_assignment(question_id, current)
-                return
-            topic = _require_topic(repository, label_id)
-            if question.question_set_id != topic.question_set_id:
-                raise ValidationError("Topic and question must belong to the same set")
-            questions = repository.list_questions(question.question_set_id)
-            if not is_leaf(question.id, questions):
-                raise ValidationError("Topics can only be assigned to leaf questions")
-            repository.assign_topic(question.id, topic.id, question.question_set_id)
+        """Explicit replacement for callers that set a single label."""
+        self.set_question_labels((question_id,), label_id)
 
     def remove_topic_assignment(self, question_id: str, topic_id: str) -> None:
         with self.database.transaction() as connection:
@@ -637,7 +650,7 @@ class TrackingService:
     def set_topic_assignments(
         self, question_ids: tuple[str, ...], topic_id: str, assigned: bool
     ) -> None:
-        """Replace each selected leaf's label, or clear only the specified label."""
+        """Toggle only this label, preserving all other assignments."""
         with self.database.transaction() as connection:
             repository = TrackingRepository(connection)
             topic = _require_topic(repository, topic_id)
@@ -654,16 +667,28 @@ class TrackingService:
                     repository.remove_topic_assignment(question_id, topic.id)
 
     def set_question_labels(self, question_ids: tuple[str, ...], label_id: str | None) -> None:
-        """Set one reusable label (or none) for each selected leaf atomically."""
-        if label_id is not None:
-            self.set_topic_assignments(question_ids, label_id, True)
-            return
+        self.replace_question_labels({qid: (label_id,) if label_id else () for qid in question_ids})
+
+    def replace_question_labels(self, assignments: dict[str, tuple[str, ...]]) -> None:
+        """Restore a complete selection atomically, including mixed assignments."""
         with self.database.transaction() as connection:
             repo = TrackingRepository(connection)
-            for question_id in question_ids:
-                _require_question(repo, question_id)
-                for current in repo.topic_ids_for_question(question_id):
-                    repo.remove_topic_assignment(question_id, current)
+            leaves = {}
+            for key, labels in assignments.items():
+                sheet = _require_question(repo, key).question_set_id
+                if sheet not in leaves:
+                    leaves[sheet] = {q.id for q in leaf_questions_in_display_order(
+                        repo.list_questions(sheet), sheet
+                    )}
+                if labels and key not in leaves[sheet]:
+                    raise ValidationError("Topics can only be assigned to leaf questions")
+                existing = set(repo.topic_ids_for_question(key))
+                for label in set(labels) - existing:
+                    if _require_topic(repo, label).question_set_id != sheet:
+                        raise ValidationError("Topic and question must belong to the same set")
+                    repo.assign_topic(key, label, sheet)
+                for label in existing.difference(labels):
+                    repo.remove_topic_assignment(key, label)
 
     def effective_leaf_question_ids(
         self, question_set_id: str, selected_question_ids: tuple[str, ...]
@@ -695,6 +720,43 @@ class TrackingService:
                 leaf.id for leaf in leaves if leaf.id in selected_leaf_ids
             )
 
+    def question_counters(self, question_set_id: str) -> tuple[QuestionCounter, ...]:
+        with self.database.read() as connection:
+            repository = TrackingRepository(connection)
+            _require_question_set(repository, question_set_id)
+            return repository.question_counters(question_set_id)
+
+    def set_question_counters(self, question_set_id: str, counters: tuple[QuestionCounter, ...],
+                              *, renumber_levels: tuple[int, ...] = ()) -> None:
+        if len(counters) != MAX_QUESTION_DEPTH or any(
+            not isinstance(counter, QuestionCounter) for counter in counters
+        ) or any(level not in range(MAX_QUESTION_DEPTH) for level in renumber_levels):
+            raise ValidationError("Choose a counter for each of the three levels")
+        with self.database.transaction() as connection:
+            repository = TrackingRepository(connection)
+            _require_question_set(repository, question_set_id)
+            if renumber_levels:
+                groups = {}
+                for question in repository.list_questions(question_set_id):
+                    groups.setdefault(question.parent_id, []).append(question)
+                parents = [None]
+                now = _time_text(_utc_now())
+                for level, counter in enumerate(counters):
+                    following = []
+                    for parent in parents:
+                        siblings = sorted(groups.get(parent, ()), key=lambda q: q.sort_order)
+                        following.extend(q.id for q in siblings)
+                        if level not in renumber_levels:
+                            continue
+                        labels = counter.available(len(siblings))
+                        if len(labels) < len(siblings):
+                            raise ValidationError(f"Level {level + 1} needs at least {len(siblings)} entries")
+                        for question, label in zip(siblings, labels):
+                            if question.local_label != label:
+                                repository.update_question_label(question.id, label, now)
+                    parents = following
+            repository.save_question_counters(question_set_id, counters)
+
     def append_question_structure(
         self, question_set_id: str, child_counts: tuple[tuple[int, ...], ...]
     ) -> tuple[Question, ...]:
@@ -710,16 +772,25 @@ class TrackingService:
             repository = TrackingRepository(connection)
             _require_question_set(repository, question_set_id)
             existing = repository.list_questions(question_set_id)
-            labels = next_root_labels(existing, len(child_counts))
+            roots, parts, subparts = repository.question_counters(question_set_id)
+            labels = next_root_labels(existing, len(child_counts), roots)
+            part_labels = parts.available(26)
+            subpart_labels = subparts.available(20)
+            if len(labels) < len(child_counts):
+                raise ValidationError("Extend the custom question counter before adding more questions")
+            if any(len(row) > len(part_labels) for row in child_counts):
+                raise ValidationError("Extend the custom part counter before adding more parts")
+            if any(n > len(subpart_labels) for row in child_counts for n in row):
+                raise ValidationError("Extend the custom subpart counter before adding more subparts")
             for label, counts in zip(labels, child_counts):
                 root = self._create_question(repository, question_set_id, label, None)
                 for index, count in enumerate(counts):
                     child = self._create_question(
-                        repository, question_set_id, chr(ord('a') + index), root
+                        repository, question_set_id, part_labels[index], root
                     )
-                    for grandchild_index in range(1, count + 1):
+                    for grandchild_index in range(count):
                         self._create_question(
-                            repository, question_set_id, roman_label(grandchild_index), child
+                            repository, question_set_id, subpart_labels[grandchild_index], child
                         )
             return repository.list_questions(question_set_id)
 
@@ -1008,9 +1079,9 @@ def _required_text(value: str, field_name: str) -> str:
     return cleaned
 
 
-def _topic_colour(value: str) -> str:
+def _validated_colour(value: str, kind: str) -> str:
     if not isinstance(value, str) or re.fullmatch(r"#[0-9A-Fa-f]{6}", value) is None:
-        raise ValidationError("Topic colour must use #RRGGBB format")
+        raise ValidationError(f"{kind} colour must use #RRGGBB format")
     return value.upper()
 
 

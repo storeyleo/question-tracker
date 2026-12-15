@@ -4,6 +4,7 @@ from dataclasses import dataclass
 
 from question_tracker.application.library_service import LibraryService
 from question_tracker.application.tracking_service import TrackingService
+from question_tracker.domain.bookmarks import BookmarkType
 from question_tracker.domain.library import LibraryModule
 from question_tracker.domain.questions import (
     Question,
@@ -34,6 +35,7 @@ class QuestionColumn:
     attempts: tuple[AttemptView, ...]
     topic_ids: frozenset[str]
     depth: int = 0
+    bookmarks: tuple[BookmarkType, ...] = ()
 
     @property
     def is_unattempted(self) -> bool:
@@ -142,6 +144,7 @@ def build_tracker_snapshot(
     question_set = service.get_question_set(question_set_id)
     questions = service.list_questions(question_set_id)
     leaves = service.leaf_questions(question_set_id)
+    bookmarks = service.bookmarks_for_sheet(question_set_id)
     columns: list[QuestionColumn] = []
 
     for question in leaves:
@@ -150,6 +153,7 @@ def build_tracker_snapshot(
         columns.append(
             QuestionColumn(
                 question=question,
+                bookmarks=bookmarks.get(question.id, ()),
                 visible_label=visible_question_label(question.id, questions),
                 attempts=tuple(
                     AttemptView(

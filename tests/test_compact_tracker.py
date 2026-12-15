@@ -41,7 +41,13 @@ def test_compact_selection_and_bounded_history(qtbot, tracking_service, library_
     assert opened == [(second.id, 8)]
 
 
-def test_compact_strip_follows_selection_on_marking_and_resize(qtbot, tracking_service, library_service):
+def test_compact_strip_follows_selection_on_marking_and_resize(qtbot, tracking_service, library_service, monkeypatch):
+    from question_tracker.application.tracker_appearance import TrackerAppearance
+    from question_tracker.ui import marking
+
+    # Guarantee overflow at 720px regardless of the machine's saved preset.
+    appearance = TrackerAppearance(question_box_size=52, question_box_height=38)
+    monkeypatch.setattr(marking, "load_tracker_appearance", lambda: appearance)
     service = tracking_service
     sheet = service.create_question_set("problem_sheet", "Long sheet")
     service.append_question_structure(sheet.id, ((),) * 26)
@@ -53,6 +59,9 @@ def test_compact_strip_follows_selection_on_marking_and_resize(qtbot, tracking_s
     panel.set_active_question_set(sheet.id, leaves[-2].id)
     panel.show()
     panel.resize(720, 180)
+    button = panel.strip.question_cells[leaves[0].id].findChild(SquareButton)
+    assert button.width() == round(52 * marking.COMPACT_TRACKER_SCALE)
+    assert button.height() == round(38 * marking.COMPACT_TRACKER_SCALE)
     scroll = panel.strip._scroll
 
     def assert_visible():

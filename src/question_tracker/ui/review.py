@@ -3,14 +3,17 @@ from dataclasses import dataclass
 
 from PySide6.QtCore import QSignalBlocker, QSize, Qt
 from PySide6.QtGui import QColor, QIcon, QPainter, QPalette, QPixmap
+from question_tracker.ui.notes import NotePreview
+from question_tracker.ui.review_table import ReviewTable, ResultsDelegate, QuestionNoteDelegate
 from PySide6.QtWidgets import (
-    QComboBox, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QPlainTextEdit,
-    QPushButton, QSizePolicy, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
+    QComboBox, QGridLayout, QHBoxLayout, QLabel,
+    QPushButton, QSizePolicy, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
 from question_tracker.application.review_service import (
     ProgressCounts, ReviewFilter, ReviewOrder, ReviewScope, ReviewService,
 )
+from question_tracker.ui.bookmark_controls import bookmark_icon, ribbon_pixmap
 from question_tracker.ui.tracker import ATTEMPT_STYLES
 
 
@@ -28,21 +31,6 @@ def _combo(name):
     combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
     combo.setMinimumContentsLength(4)
     return combo
-
-
-def _table(name, headings):
-    table = QTreeWidget()
-    table.setObjectName("reviewTable")
-    table.setAccessibleName(name)
-    table.setRootIsDecorated(False)
-    table.setUniformRowHeights(True)
-    table.setHeaderLabels(headings)
-    header = table.header()
-    header.setStretchLastSection(False)
-    header.setSectionsMovable(False)
-    header.setMinimumSectionSize(82)
-    header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-    return table
 
 
 class Distribution(QWidget):
@@ -131,9 +119,9 @@ class ReviewScreen(QWidget):
         self._layout_legend(6)
         layout.addLayout(self.legend)
 
-        self.breakdown = _table("Progress by question set", (
+        self.breakdown = ReviewTable("Progress by question set", "breakdown", (
             "Question set", "Type", "Attempted", "Mastered", "Progress",
-        ))
+        ), (235, 128, 105, 105, 112))
         self.breakdown.setMaximumHeight(160)
         self.breakdown.setMinimumHeight(84)
         self.breakdown.setVisible(False)
@@ -169,9 +157,14 @@ class ReviewScreen(QWidget):
         filters.addLayout(order)
         layout.addLayout(filters)
 
-        self.review_list = _table("Questions", (
-            "Question set", "Question", "Latest result", "Bookmarks", "Latest attempt",
-        ))
+        self.review_list = ReviewTable("Questions", "questions", (
+            "Question set", "Question", "Results", "Bookmarks", "Latest attempt", "Notes",
+        ), (205, 102, 135, 140, 165, 198))
+        self.review_list.setItemDelegateForColumn(2, ResultsDelegate(self.review_list))
+        self.review_list.setItemDelegateForColumn(5, QuestionNoteDelegate(self.review_list))
+        self.review_list.headerItem().setToolTip(
+            2, "Square = latest result. Earlier attempts run from newest to oldest. Hover for details."
+        )
         self.review_list.setIconSize(QSize(11, 11))
         self.review_list.setMinimumHeight(90)
         self.review_list.currentItemChanged.connect(self._selection_changed)
@@ -184,7 +177,7 @@ class ReviewScreen(QWidget):
         layout.addWidget(self.empty_label, 1)
 
         footer = QHBoxLayout()
-        self.notes = QPlainTextEdit()
+        self.notes = NotePreview()
         self.notes.setAccessibleName("Selected question and latest attempt notes")
         self.notes.setReadOnly(True)
         self.notes.setFixedHeight(60)
@@ -228,18 +221,8 @@ class ReviewScreen(QWidget):
         if columns != self.legend_columns:
             self._layout_legend(columns)
         self.selected_date.setVisible(narrow)
-        self.review_list.setColumnHidden(4, narrow)
-        self.review_list.header().setMinimumSectionSize(74 if narrow else 82)
-        small = self.width() < 820
-        self.review_list.setColumnWidth(1, 80 if narrow else 92 if small else 120)
-        self.review_list.setColumnWidth(2, 108 if narrow else 122 if small else 158)
-        self.review_list.setColumnWidth(3, 90 if narrow else 105 if small else 170)
-        self.review_list.setColumnWidth(4, 146 if small else 180)
-        self.breakdown.setColumnHidden(1, narrow and self.scope_combo.currentText() != "Module")
-        self.breakdown.setColumnWidth(1, 113)
-        self.breakdown.setColumnWidth(2, 84 if narrow else 100)
-        self.breakdown.setColumnWidth(3, 82 if narrow else 100)
-        self.breakdown.setColumnWidth(4, 98 if narrow else 112)
+        self.review_list.set_compact_column(4, narrow)
+        self.breakdown.set_compact_column(1, narrow and self.scope_combo.currentText() != "Module")
 
     def destination_args(self):
         row = self.review_list.currentItem()
@@ -255,7 +238,7 @@ class ReviewScreen(QWidget):
 
     def _load(self, module, selected_filter, view):
         self.scopes = self.service.review_scopes()
-        self.bookmarks = {item.id: item.name for item in self.service.list_bookmark_types()}
+        self.bookmarks = self.service.list_bookmark_types()
         level = "Module"
         if isinstance(module, ReviewScope):
             level = "Subject" if module.group_id else "Year"
@@ -275,8 +258,9 @@ class ReviewScreen(QWidget):
             for key in ReviewFilter:
                 label = "Needs reattempt" if key == ReviewFilter.REATTEMPT else key.value
                 self.filter_combo.addItem(self.icons.get(key, QIcon()), label, key)
-            for type_id, name in self.bookmarks.items():
-                self.filter_combo.addItem(f"Bookmark: {name}", f"bookmark:{type_id}")
+            for bookmark in self.bookmarks:
+                self.filter_combo.addItem(bookmark_icon(bookmark), f"Bookmark: {bookmark.name}",
+                                          f"bookmark:{bookmark.id}")
             index = self.filter_combo.findData(selected_filter)
             if index < 0:
                 index = self.filter_combo.findData(ReviewFilter.BOOKMARKED)
@@ -327,7 +311,7 @@ class ReviewScreen(QWidget):
         self.breakdown_button.setText("By module" if combined else "By question set")
         self.breakdown.setAccessibleName("Progress by module and question set" if combined else "Progress by question set")
         self.breakdown.setRootIsDecorated(combined)
-        self.breakdown.setColumnHidden(1, self.width() < 620 and combined)
+        self.breakdown.set_compact_column(1, self.width() < 620 and combined)
         self.breakdown.headerItem().setText(0, "Module / Question set" if combined else "Question set")
         self.review_list.headerItem().setText(0, "Module / Question set" if combined else "Question set")
         if summary and summary.needs_setup:
@@ -440,17 +424,25 @@ class ReviewScreen(QWidget):
             for item in items:
                 latest = item.latest
                 key = ReviewFilter[latest.status.name] if latest else ReviewFilter.UNATTEMPTED
-                names = ", ".join(name for i, name in self.bookmarks.items() if i in item.bookmark_type_ids)
+                assigned = [b for b in self.bookmarks if b.id in item.bookmark_type_ids]
+                names = ", ".join(b.name for b in assigned)
                 row = QTreeWidgetItem((
                     self.sheet_labels[item.question_set.id], item.label, key.value, names,
                     latest.timestamp.astimezone().strftime("%d %b %Y  %H:%M") if latest else "—",
+                    " ".join(item.question.note.splitlines()),
                 ))
                 row.setData(0, Qt.ItemDataRole.UserRole, item)
-                row.setToolTip(2, f"{key.value}   {row.text(4)}")
+                history = "\n".join(
+                    f"{ATTEMPT_STYLES[a.status].label}   {a.timestamp.astimezone():%d %b %Y  %H:%M}"
+                    for a in item.attempts
+                ) or key.value
+                row.setToolTip(2, history)
+                row.setData(2, Qt.ItemDataRole.AccessibleTextRole, history)
+                row.setToolTip(5, item.question.note)
                 for column in (0, 1, 3):
                     row.setToolTip(column, row.text(column))
-                if key in self.icons:
-                    row.setIcon(2, self.icons[key])
+                if assigned:
+                    row.setIcon(3, QIcon(ribbon_pixmap(assigned)))
                 self.review_list.addTopLevelItem(row)
                 if item.question.id == question_id:
                     selected = row
@@ -485,7 +477,7 @@ class ReviewScreen(QWidget):
                 lines.append(f"Question   {item.question.note}")
             if item.latest and item.latest.note:
                 lines.append(f"Latest attempt   {item.latest.note}")
-            self.notes.setPlainText("\n".join(lines))
+            self.notes.display("\n".join(lines))
 
     def _open(self, callback):
         row = self.review_list.currentItem()

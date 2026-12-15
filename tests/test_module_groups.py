@@ -76,11 +76,13 @@ def test_v4_database_upgrade_preserves_existing_rows(database, tracking_service)
     from question_tracker.domain.tracking import QuestionSetKind
     question_set = tracking_service.create_question_set(QuestionSetKind.PROBLEM_SHEET, "Existing")
     with database.transaction() as connection:
+        connection.execute("DROP TABLE question_counters")
         connection.execute("DROP TABLE tracker_tab_sheets")
         connection.execute("DROP TABLE tracker_tabs")
         connection.execute("DROP TABLE question_bookmarks")
         connection.execute("DROP TABLE bookmark_types")
-        connection.execute("DROP INDEX uq_question_single_label")
+        connection.execute("ALTER TABLE topics DROP COLUMN font_size")
+        connection.execute("ALTER TABLE topics DROP COLUMN band_height")
         connection.execute("DROP TABLE module_group_assignments")
         connection.execute("DROP TABLE module_groups")
         connection.execute("DELETE FROM schema_migrations WHERE version>=5")
@@ -90,3 +92,27 @@ def test_v4_database_upgrade_preserves_existing_rows(database, tracking_service)
     assert ModuleGroupService(database).snapshot() == ((), {})
     with database.read() as connection:
         assert not connection.execute("PRAGMA foreign_key_check").fetchall()
+
+
+def test_module_move_rolls_back_on_commit_failure(database, library_service, monkeypatch):
+    import sqlite3
+    from contextlib import contextmanager
+    from question_tracker.application.library_service import LibraryError
+
+    library_service.create_year("First")
+    library_service.create_year("Second")
+    source = library_service.create_module("First", "Light")
+    target = library_service.root / "Second" / "Light"
+    transaction = database.transaction
+
+    @contextmanager
+    def failed_commit():
+        with transaction() as db:
+            yield db
+            assert target.is_dir()
+            raise sqlite3.OperationalError("commit failed")
+
+    monkeypatch.setattr(database, "transaction", failed_commit)
+    with pytest.raises(LibraryError, match="commit failed"):
+        library_service.move_module(LibraryModule("First", "Light"), LibraryModule("Second", "Light"), None)
+    assert source.is_dir() and not target.exists()

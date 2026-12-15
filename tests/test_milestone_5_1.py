@@ -305,9 +305,10 @@ def test_toolbar_controls_affect_only_selected_leaf(
     _, leaves = module_sheets
     selected = leaves[1][0]
     screen.select_question(selected.id)
-    monkeypatch.setattr(QInputDialog, "getMultiLineText", lambda *a, **k: ("Saved note", True))
     qtbot.mouseClick(screen.bookmark_button, Qt.MouseButton.LeftButton)
     qtbot.mouseClick(screen.note_button, Qt.MouseButton.LeftButton)
+    screen.question_note.editor.setPlainText("Saved note")
+    screen.question_note.finish()
     assert tracking_service.get_question(selected.id).bookmarked
     assert tracking_service.get_question(selected.id).note == "Saved note"
     assert not tracking_service.get_question(leaves[0][0].id).bookmarked

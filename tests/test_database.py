@@ -64,6 +64,9 @@ def test_database_initialization_creates_schema(
         {"version": 5, "name": "005_module_groups.sql"},
         {"version": 6, "name": "006_question_labels_bookmark_types.sql"},
         {"version": 7, "name": "007_tracker_tabs.sql"},
+        {"version": 8, "name": "008_bookmark_colours.sql"},
+        {"version": 9, "name": "009_multiple_labels.sql"},
+        {"version": 10, "name": "010_question_counters.sql"},
     ]
     assert foreign_keys == 1
 
@@ -81,4 +84,4 @@ def test_database_initialization_is_idempotent(
             "SELECT count(*) FROM schema_migrations"
         ).fetchone()[0]
 
-    assert migration_count == 7
+    assert migration_count == 10

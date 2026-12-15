@@ -1,10 +1,60 @@
 """Bookmark menu and type management."""
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QDialog, QDialogButtonBox, QHBoxLayout, QInputDialog, QListWidget, QMessageBox, QPushButton, QVBoxLayout, QMenu, QToolButton
+from PySide6.QtCore import QPointF, Qt
+from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap, QPolygonF
+from PySide6.QtWidgets import QColorDialog, QDialog, QDialogButtonBox, QHBoxLayout, QInputDialog, QListWidget, QMessageBox, QPushButton, QVBoxLayout, QMenu, QToolButton
 
 from question_tracker.application.tracking_service import TrackingError
 from question_tracker.ui.dialogs import dialog_layout, divider, hint
-from question_tracker.ui.tracker_commands import SetBookmarkCommand
+from question_tracker.ui.tracker_commands import SetBookmarkColourCommand, SetBookmarkCommand, push_group
+
+
+def ribbon_pixmap(types, size=16, max_width=None):
+    """Overlap up to three ribbons, with the first assigned type in front."""
+    visible = types[:3]
+    width = max(1, round(size * 0.72))
+    step = round(size * 0.35)
+    if max_width is not None and len(visible) > 1:
+        step = min(step, max(0, max_width - width) // (len(visible) - 1))
+    total = width + step * (len(visible) - 1)
+    pixmap = QPixmap(total * 2, size * 2)
+    pixmap.setDevicePixelRatio(2)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    for index in reversed(range(len(visible))):
+        x = total - width - index * step
+        shape = QPolygonF([
+            QPointF(x + 0.75, 0.75), QPointF(x + width - 0.75, 0.75),
+            QPointF(x + width - 0.75, size - 1), QPointF(x + width / 2, size * 0.69),
+            QPointF(x + 0.75, size - 1),
+        ])
+        painter.setBrush(QColor(visible[index].colour))
+        for colour, thickness in (("#FFFFFF", 1.5), ("#263244", 0.55)):
+            pen = QPen(QColor(colour), thickness)
+            pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+            painter.setPen(pen)
+            painter.drawPolygon(shape)
+    painter.end()
+    return pixmap
+
+
+def bookmark_icon(item):
+    return QIcon(ribbon_pixmap((item,)))
+
+
+def _ids(selection):
+    return (selection,) if isinstance(selection, str) else selection
+
+
+def _membership(service, selection):
+    return {key: {item.id for item in service.get_question_bookmarks(key)}
+            for key in _ids(selection)}
+
+
+def _apply(service, stack, membership, type_id, checked):
+    commands = [SetBookmarkCommand(service, key, not checked, checked, bookmark_type_id=type_id)
+                for key, active in membership.items() if (type_id in active) != checked]
+    push_group(stack, "Change question bookmarks", commands)
 
 
 def toggle_default_bookmark(service, stack, question_id, parent):
@@ -13,22 +63,23 @@ def toggle_default_bookmark(service, stack, question_id, parent):
         BookmarkTypesDialog(service, stack, parent).exec()
         return
     type_id = types[0].id
-    before = type_id in {item.id for item in service.get_question_bookmarks(question_id)}
-    stack.push(SetBookmarkCommand(service, question_id, before, not before, bookmark_type_id=type_id))
+    membership = _membership(service, question_id)
+    checked = not all(type_id in active for active in membership.values())
+    _apply(service, stack, membership, type_id, checked)
 
 
 def build_bookmark_menu(button, service, stack, question_id, menu=None, after_manage=None):
     """Build the real actions independently of native popup presentation."""
     menu = menu if menu is not None else QMenu(button)
     menu.clear()
-    assigned = {item.id for item in service.get_question_bookmarks(question_id)}
+    membership = _membership(service, question_id)
     for item in service.list_bookmark_types():
-        action = menu.addAction(item.name)
+        action = menu.addAction(bookmark_icon(item), item.name)
         action.setCheckable(True)
-        action.setChecked(item.id in assigned)
-        action.triggered.connect(lambda checked, item=item: stack.push(SetBookmarkCommand(
-            service, question_id, item.id in {t.id for t in service.get_question_bookmarks(question_id)}, checked, bookmark_type_id=item.id,
-        )))
+        action.setChecked(all(item.id in active for active in membership.values()))
+        action.triggered.connect(lambda checked, item=item: _apply(
+            service, stack, membership, item.id, checked
+        ))
     menu.addSeparator()
     manage = menu.addAction("Manage bookmark types…")
     def manage_types():
@@ -60,15 +111,17 @@ class BookmarkButton(QToolButton):
             return
         service, selected_question = self._state
         question_id = selected_question()
-        active = service.get_question_bookmarks(question_id) if question_id else ()
         types = service.list_bookmark_types()
+        membership = _membership(service, question_id) if question_id else {}
+        active = [item for item in types if membership and
+                  all(item.id in ids for ids in membership.values())]
         default = types[0] if types else None
         default_on = default is not None and default.id in {t.id for t in active}
         self._label = "★ Bookmarked" if default_on else "★ Other bookmarks" if active else "☆ Bookmark"
         self.setAccessibleName(self._label)
         self.set_compact(self._compact)
         self.setToolTip(
-            "Active: " + (", ".join(t.name for t in active) or "None") + "\n" +
+            ("On all: " if len(membership) > 1 else "Active: ") + (", ".join(t.name for t in active) or "None") + "\n" +
             (f"Click to {'remove' if default_on else 'add'} {default.name}. " if default else "Click to create a bookmark type. ") +
             "Use the arrow to choose types."
         )
@@ -94,7 +147,7 @@ class BookmarkTypesDialog(QDialog):
         super().__init__(parent)
         self.service, self.stack = service, stack
         self.setWindowTitle("Bookmark types")
-        self.resize(440, 370)
+        self.resize(490, 370)
         layout = dialog_layout(self, "Bookmark types",
             "The first type is the default for the bookmark button.")
         self.list = QListWidget()
@@ -107,9 +160,10 @@ class BookmarkTypesDialog(QDialog):
         row = QHBoxLayout()
         self.create_button = QPushButton("Create…")
         self.rename_button = QPushButton("Rename…")
+        self.colour_button = QPushButton("Colour\u2026")
         self.delete_button = QPushButton("Delete…")
         for button, handler in ((self.create_button, self.create), (self.rename_button, self.rename),
-                                (self.delete_button, self.delete)):
+                                (self.colour_button, self.change_colour), (self.delete_button, self.delete)):
             button.clicked.connect(handler)
             button.setAutoDefault(False)
             row.addWidget(button)
@@ -123,12 +177,16 @@ class BookmarkTypesDialog(QDialog):
 
     def _update_actions(self, row):
         self.rename_button.setEnabled(row >= 0)
+        self.colour_button.setEnabled(row >= 0)
         self.delete_button.setEnabled(row >= 0)
 
     def reload(self, selected_id=None):
         self.types = self.service.list_bookmark_types()
         self.list.clear()
         self.list.addItems([item.name for item in self.types])
+        for index, item in enumerate(self.types):
+            self.list.item(index).setIcon(bookmark_icon(item))
+            self.list.item(index).setToolTip(item.colour)
         if self.types:
             self.list.setCurrentRow(next((i for i, item in enumerate(self.types) if item.id == selected_id), 0))
         self.default_hint.setText(f"Default   ·   {self.types[0].name}" if self.types else "Create your first bookmark type.")
@@ -161,6 +219,16 @@ class BookmarkTypesDialog(QDialog):
         name, accepted = QInputDialog.getText(self, "Rename bookmark type", "Name:", text=item.name)
         if accepted:
             self.run(lambda: self.service.rename_bookmark_type(item.id, name))
+
+    def change_colour(self):
+        item = self.selected()
+        if item is None:
+            return
+        chosen = QColorDialog.getColor(QColor(item.colour), self, f"Choose colour for {item.name}")
+        if not chosen.isValid() or chosen.name().upper() == item.colour:
+            return
+        self.stack.push(SetBookmarkColourCommand(self.service, item, chosen.name().upper()))
+        self.reload(item.id)
 
     def delete(self):
         item = self.selected()

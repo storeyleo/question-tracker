@@ -65,6 +65,8 @@ def test_drag_width_rewrap_and_reorder(screen, qtbot):
     board = screen.column_board
     cells = [screen.question_cells[c.question.id] for c in screen.snapshot.columns]
     assert cells[0].y() == cells[14].y() < cells[15].y()
+    screen.select_question(cells[2].column.question.id)
+    screen.select_question(cells[16].column.question.id, modifiers=Qt.KeyboardModifier.ShiftModifier)
     divider = board.findChildren(Divider)[0]
     origin = divider.rect().center()
     release = divider.mapToGlobal(origin) - QPoint(13 * board.pitch, 0)
@@ -75,6 +77,7 @@ def test_drag_width_rewrap_and_reorder(screen, qtbot):
     assert board.counts["examples"] == 4
     assert board.counts["assessed"] == 15
     cells = [screen.question_cells[c.question.id] for c in screen.snapshot.columns]
+    assert all(cell.is_selected == (2 <= i <= 16) for i, cell in enumerate(cells))
     assert cells[0].y() == cells[3].y() < cells[4].y()
     assert cells[16].y() == cells[19].y() < cells[20].y()
     first, second, _ = board.findChildren(TabHeading)
@@ -125,3 +128,44 @@ def test_independent_and_synchronised_scrolling(screen, qtbot):
     assert header.pos() == position and screen.toolbar.pos() == toolbar
     screen.select_question(screen.module_snapshot.columns[-1].question.id, reveal=True)
     assert screen.tracker_scroll.horizontalScrollBar().value() > 0
+
+
+def test_autofit_resizes_and_restores_manual_widths(qtbot, screen):
+    board = screen.column_board
+    scroll = screen.tracker_scroll
+    key = "ui/v1/tracker/autofit"
+    screen.autofit_button.click()
+    qtbot.waitUntil(lambda: scroll.horizontalScrollBar().maximum() == 0)
+    assert screen.preferences.settings.value(key, False, type=bool)
+    assert board.counts["examples"] > board.counts["assessed"]
+    original = board.counts["examples"]
+    screen.resize(1150, 440)
+    qtbot.waitUntil(lambda: board.counts["examples"] > original)
+    qtbot.waitUntil(lambda: sum(c.width() + 9 for c in board.columns.values()) == scroll.viewport().width())
+    screen.resize(820, 420)
+    qtbot.waitUntil(lambda: scroll.horizontalScrollBar().maximum() == 0)
+    screen.refresh_current()
+    assert screen.autofit_button.isChecked()
+    assert all(t.boxes == 15 for t in screen.tab_layout.tabs)
+    screen.autofit_button.click()
+    assert set(screen.column_board.counts.values()) == {15}
+
+
+def test_autofit_respects_subparts_and_disables_on_drag(qtbot, screen):
+    screen.autofit_button.click()
+    from question_tracker.application.tracker_appearance import TrackerAppearance
+    screen._apply_appearance(TrackerAppearance(question_box_size=80))
+    screen.change_zoom(100)
+    board = screen.column_board
+    assert board.counts["examples"] >= 4
+    assert board.counts["papers"] >= 4
+    qtbot.waitUntil(lambda: screen.tracker_scroll.horizontalScrollBar().maximum() > 0)
+    divider = board.findChildren(Divider)[0]
+    origin = divider.rect().center()
+    target = divider.mapToGlobal(origin) + QPoint(board.pitch, 0)
+    old = board.counts["examples"]
+    qtbot.mousePress(divider, Qt.MouseButton.LeftButton, pos=origin)
+    qtbot.mouseRelease(divider, Qt.MouseButton.LeftButton, pos=divider.mapFromGlobal(target))
+    assert not screen.autofit_button.isChecked()
+    assert board.model.tabs[0].boxes == old + 1
+    assert not screen.preferences.settings.value("ui/v1/tracker/autofit", True, type=bool)

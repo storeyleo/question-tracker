@@ -93,6 +93,7 @@ def test_latest_ties_match_existing_domain_rule(tracking_service):
     expected = latest_attempt(tracking_service.attempts_for_question(question.id))
     item = ReviewService(tracking_service.database).snapshot()[0].items[0]
     assert item.latest == expected
+    assert item.attempts == tuple(reversed(tracking_service.attempts_for_question(question.id)))
 
 
 def test_empty_ready_set_preserves_incomplete_semantics(tracking_service):
@@ -132,7 +133,7 @@ def test_snapshot_batches_queries_not_per_leaf(database, tracking_service, revie
         return connection
     monkeypatch.setattr(database, "connect", traced)
     ReviewService(database).snapshot()
-    # Sets, questions, latest attempts, and one batch for typed bookmarks.
+    # Sets, questions, attempt histories, and one batch for typed bookmarks.
     assert len([statement for statement in statements if statement.lstrip().upper().startswith("SELECT")]) == 4
 
 
@@ -230,6 +231,7 @@ def test_review_status_buttons_and_sheet_breakdown(review_data, review_window, q
     assert screen.review_list.topLevelItemCount() == 6
     screen.status_buttons[ReviewFilter.UNATTEMPTED].click()
     assert screen.destination_args()[2].question_id == leaves[-1].id
+    review_window.library_dock.close()  # Test the full 700px Review layout.
     review_window.resize(700, 550)
     qtbot.waitUntil(lambda: screen.legend_columns == 3)
     assert screen.review_list.width() <= screen.width()
@@ -394,3 +396,86 @@ def test_combined_review_follows_group_edits(subject_data, review_window):
     screen.module_combo.setCurrentIndex(1)
     screen.scope_combo.setCurrentText("Subject")
     assert screen.module_combo.currentText() == "Year 3 / Physics"
+
+
+def test_results_history_and_question_notes(review_data, review_window, tracking_service, qtbot):
+    from PySide6.QtGui import QColor
+    from question_tracker.ui.tracker import ATTEMPT_STYLES
+
+    _, leaves, _, _ = review_data
+    key = leaves[0].id
+    tracking_service.set_question_note(key, "Check units\nTry $v^2$")
+    newest = tracking_service.add_attempt(
+        key, AttemptStatus.NO_START, timestamp=datetime(2026, 1, 3, tzinfo=UTC), note="Needs work"
+    )
+    screen = review_window.centralWidget()
+    screen.refresh()
+    table = screen.review_list
+    assert table.headerItem().text(2) == "Results"
+    assert table.headerItem().text(5) == "Notes"
+    row = table.currentItem()
+    item = row.data(0, Qt.ItemDataRole.UserRole)
+    assert item.latest == newest
+    assert [a.status for a in item.attempts] == [
+        AttemptStatus.NO_START, AttemptStatus.PARTIAL, AttemptStatus.INCORRECT,
+    ]
+    assert row.text(5) == "Check units Try $v^2$"
+    assert row.toolTip(5) == "Check units\nTry $v^2$"
+    assert "Needs work" in screen.notes.toPlainText()
+    assert "Needs work" not in row.text(5)
+    rect = table.visualRect(table.indexFromItem(row, 2))
+    marks = list(table.itemDelegateForColumn(2).markers(rect, 3, table.fontMetrics()))
+    assert marks[0].width() == marks[0].height() > marks[1].width() == marks[2].width()
+    assert marks[0].right() < marks[1].left() < marks[2].left()
+    image = table.viewport().grab().toImage()
+    for mark, attempt in zip(marks, item.attempts):
+        centre = mark.center() * image.devicePixelRatio()
+        assert image.pixelColor(centre) == QColor(ATTEMPT_STYLES[attempt.status].colour)
+    review_window.dark_action.toggle()
+    qtbot.waitUntil(lambda: screen.notes._ink == screen.notes.palette().text().color())
+    assert "Needs work" in screen.notes.toPlainText()
+    tracking_service.delete_attempt(newest.id)
+    screen.refresh()
+    assert table.currentItem().data(0, Qt.ItemDataRole.UserRole).latest.status == AttemptStatus.PARTIAL
+
+
+def test_review_drag_resize_reorder_restore_and_reset(review_data, review_window, qtbot):
+    from PySide6.QtCore import QPoint
+    screen = review_window.centralWidget()
+    review_window.library_dock.close()
+    review_window.resize(1150, 740)
+    table = screen.review_list
+    header = table.header()
+    qtbot.waitUntil(lambda: table.width() > 950)
+    assert header.sectionsMovable() and header.isFirstSectionMovable()
+    initial = table.columnWidth(0)
+    edge = QPoint(header.sectionViewportPosition(0) + initial - 1, header.height() // 2)
+    end = edge - QPoint(42, 0)
+    qtbot.mousePress(header.viewport(), Qt.MouseButton.LeftButton, pos=edge)
+    qtbot.mouseMove(header.viewport(), pos=end)
+    qtbot.mouseRelease(header.viewport(), Qt.MouseButton.LeftButton, pos=end)
+    width = table.columnWidth(0)
+    assert width < initial
+    header.moveSection(header.visualIndex(5), 0)
+    table.setColumnWidth(2, 190)
+    screen.breakdown_button.click()
+    screen.breakdown.setColumnWidth(0, 255)
+    screen.breakdown.header().moveSection(2, 1)
+    before = screen.destination_args()
+    screen.refresh()
+    review_window.resize(850, 650)
+    assert table.columnWidth(0) == width
+    assert table.columnWidth(2) == 190
+    assert header.visualIndex(5) == 0
+    assert screen.destination_args() == before
+    review_window.show_review(*before)
+    restored = review_window.centralWidget()
+    assert restored.review_list.columnWidth(0) == width
+    assert restored.review_list.columnWidth(2) == 190
+    assert restored.review_list.header().visualIndex(5) == 0
+    assert restored.breakdown.columnWidth(0) == 255
+    assert restored.breakdown.header().visualIndex(2) == 1
+    restored.review_list.reset_columns()
+    assert restored.review_list.header().visualIndex(5) == 5
+    assert restored.review_list.widths == {}
+    assert restored.breakdown.columnWidth(0) == 255

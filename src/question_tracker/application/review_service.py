@@ -63,8 +63,12 @@ class ReviewItem:
     question_set: QuestionSet
     question: Question
     label: str
-    latest: Attempt | None
+    attempts: tuple[Attempt, ...]  # Newest first, matching the domain tie-breakers.
     bookmark_type_ids: frozenset[str] = frozenset()
+
+    @property
+    def latest(self) -> Attempt | None:
+        return self.attempts[0] if self.attempts else None
 
 
 @dataclass(frozen=True, slots=True)
@@ -191,7 +195,7 @@ class ReviewService:
             connection.execute("BEGIN")  # One consistent read across all batches.
             repository = TrackingRepository(connection)
             sets = repository.review_set_paths()
-            questions, attempts = repository.review_questions_and_latest(tuple(
+            questions, attempts = repository.review_questions_and_attempts(tuple(
                 item.id for item, _ in sets if item.setup_state is SetupState.READY
             ))
             bookmark_ids = defaultdict(set)
@@ -200,7 +204,9 @@ class ReviewService:
         by_set = defaultdict(list)
         for question in questions:
             by_set[question.question_set_id].append(question)
-        latest = {attempt.question_id: attempt for attempt in attempts}
+        histories = defaultdict(list)
+        for attempt in attempts:
+            histories[attempt.question_id].append(attempt)
         by_module = defaultdict(list)
         for question_set, path in sets:
             parts = PurePosixPath(path).parts if path else ()
@@ -223,11 +229,11 @@ class ReviewService:
                 leaves = leaf_questions_in_display_order(set_questions, question_set.id)
                 set_items = tuple(ReviewItem(
                     module, question_set, leaf,
-                    visible_question_label(leaf.id, set_questions), latest.get(leaf.id),
+                    visible_question_label(leaf.id, set_questions), tuple(histories[leaf.id]),
                     frozenset(bookmark_ids[leaf.id]),
                 ) for leaf in leaves)
                 progress = calculate_progress(question_set, set_questions, tuple(
-                    latest[leaf.id] for leaf in leaves if leaf.id in latest
+                    item.latest for item in set_items if item.latest is not None
                 ))
                 breakdown.append(QuestionSetProgressSummary(question_set, _counts(set_items), progress))
                 items.extend(set_items)

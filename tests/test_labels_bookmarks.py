@@ -33,7 +33,7 @@ def test_single_label_atomic_replacement_and_integrity(tracking_service, databas
     service.set_question_label(question.id, second.id)
     assert service.topic_ids_for_question(question.id) == (second.id,)
     with pytest.raises(sqlite3.IntegrityError), database.transaction() as connection:
-        connection.execute("INSERT INTO question_topics VALUES (?,?,?)", (question.id, first.id, question_set.id))
+        connection.execute("INSERT INTO question_topics VALUES (?,?,?)", (question.id, second.id, question_set.id))
     other_set, _ = seed(service)
     foreign = service.create_topic(other_set.id, "Foreign")
     for bad_id in (foreign.id, "missing"):
@@ -70,8 +70,9 @@ def test_v5_label_and_boolean_bookmark_migration(tracking_service, database):
     with database.transaction() as connection:
         connection.execute("DROP TABLE question_bookmarks")
         connection.execute("DROP TABLE bookmark_types")
-        connection.execute("DROP INDEX uq_question_single_label")
-        connection.execute("DELETE FROM schema_migrations WHERE version=6")
+        connection.execute("ALTER TABLE topics DROP COLUMN font_size")
+        connection.execute("ALTER TABLE topics DROP COLUMN band_height")
+        connection.execute("DELETE FROM schema_migrations WHERE version IN (6, 8, 9)")
         connection.executemany("INSERT INTO question_topics VALUES (?,?,?)", [
             (one.id, second.id, question_set.id),
             (many.id, second.id, question_set.id),
@@ -272,3 +273,87 @@ def test_editor_default_checkbox_does_not_clear_other_types(qtbot, tracking_serv
     assert len(tracking_service.get_question_bookmarks(question.id)) == 2
     editor.bookmark_check.setChecked(False)
     assert tracking_service.get_question_bookmarks(question.id) == (important,)
+
+
+def test_upgrade_bookmark_colours_preserves_assignments(tracking_service, database):
+    service = tracking_service
+    sheet, question = seed(service)
+    custom = service.create_bookmark_type("Check method")
+    types = service.list_bookmark_types()
+    for item in types:
+        service.set_question_bookmark(question.id, True, bookmark_type_id=item.id)
+    with database.transaction() as connection:
+        connection.execute("ALTER TABLE bookmark_types DROP COLUMN colour")
+        connection.execute("DELETE FROM schema_migrations WHERE version = 8")
+    database.initialize()
+    database.initialize()
+    assert service.get_question_bookmarks(question.id) == types
+    assert len({item.colour for item in types}) == len(types)
+    for invalid in ("", "red", "#xyzxyz", "#12345678"):
+        with pytest.raises(TrackingError):
+            service.set_bookmark_colour(custom.id, invalid)
+    service.set_bookmark_colour(custom.id, "#ab12cd")
+    service.rename_bookmark_type(custom.id, "Check reasoning")
+    reopened = TrackingService(Database(database.path))
+    saved = reopened.bookmarks_for_sheet(sheet.id)[question.id]
+    assert saved[:-1] == types[:-1]
+    assert saved[-1].id == custom.id
+    assert saved[-1].name == "Check reasoning"
+    assert saved[-1].colour == "#AB12CD"
+
+
+@pytest.mark.parametrize("compact", [False, True])
+def test_colour_picker_updates_ribbons_and_undo(
+    qtbot, monkeypatch, tracking_service, library_service, compact,
+):
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QColor
+    from PySide6.QtWidgets import QColorDialog, QLabel
+    from question_tracker.ui.marking import MarkingWorkspace
+    from question_tracker.ui.tracker import SquareButton, TrackerScreen
+
+    service = tracking_service
+    sheet, question = seed(service)
+    service.create_question(sheet.id, "2")
+    service.set_question_note(question.id, "Keep")
+    attempt = service.add_attempt(question.id, AttemptStatus.CORRECT)
+    types = service.list_bookmark_types()
+    for item in types:
+        service.set_question_bookmark(question.id, True, bookmark_type_id=item.id)
+    stack = QUndoStack()
+    screen = (MarkingWorkspace if compact else TrackerScreen)(
+        service, library_service, stack, initial_question_set_id=sheet.id
+    )
+    qtbot.addWidget(screen)
+    target = screen.compact_tracker if compact else screen
+    grid = target.strip if compact else target
+
+    def ribbon():
+        cell = grid.question_cells[question.id]
+        image = cell.findChild(QLabel, "questionBookmarkRibbon")
+        assert image.testAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        square = cell.findChild(SquareButton)
+        assert all(t.name in square.toolTip() for t in types)
+        assert cell.findChild(QLabel, "noteFold")
+        return image.pixmap().toImage()
+
+    initial = ribbon()
+    dialog = BookmarkTypesDialog(service, stack)
+    qtbot.addWidget(dialog)
+    monkeypatch.setattr(QColorDialog, "getColor", lambda *args: QColor())
+    dialog.colour_button.click()
+    assert stack.count() == 0
+    monkeypatch.setattr(QColorDialog, "getColor", lambda *args: QColor("#AD28BC"))
+    dialog.colour_button.click()
+    assert dialog.selected().colour == "#AD28BC"
+    assert not dialog.list.item(0).icon().isNull()
+    assert ribbon() != initial
+    stack.undo()
+    assert ribbon() == initial
+    stack.redo()
+    assert ribbon() != initial
+    assert service.get_question(question.id).note == "Keep"
+    assert service.get_attempt(attempt.id) == attempt
+    menu = target.bookmark_button.menu()
+    menu.aboutToShow.emit()
+    assert all(a.isChecked() and not a.icon().isNull() for a in menu.actions()[:3])

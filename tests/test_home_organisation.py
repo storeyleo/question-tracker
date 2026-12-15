@@ -46,7 +46,7 @@ def test_home_years_groups_and_real_drop_path(qtbot, monkeypatch, tracking_servi
         area = home.module_sections[("Year 2", target_id)]
         mime = module_mime(module)
         assert area.accepts(mime)
-        assert not home.module_sections[("Year 1", None)].accepts(mime)
+        assert home.module_sections[("Year 1", None)].accepts(mime)
         event = QDropEvent(QPointF(5, 5), Qt.DropAction.MoveAction, mime,
                            Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
         area.dropEvent(event)
@@ -113,3 +113,60 @@ def test_empty_year_remains_visible_under_other(qtbot, tracking_service, library
     home._populate_module_cards()
     assert ("", "Unclassified") in home.module_cards
     assert "Other" in {label.text() for label in home.findChildren(QToolButton, "moduleYearHeading")}
+
+
+def test_move_module_with_conflict_and_matching_group(
+    qtbot, monkeypatch, tracking_service, library_service, application_paths, pdf_factory, tmp_path
+):
+    from question_tracker.application.tracker_tabs import TrackerTabs
+    from question_tracker.domain.library import DocumentType, FileRole
+
+    groups = ModuleGroupService(tracking_service.database)
+    for year in ("First", "Second"):
+        library_service.create_year(year)
+        library_service.create_module(year, "Waves")
+        group = groups.create(year, "Physics")
+        if year == "First":
+            original = LibraryModule(year, "Waves")
+            groups.assign(original, group.id)
+    managed = library_service.import_pdf(pdf_factory(tmp_path / "waves.pdf"), "First", "Waves",
+                                         DocumentType.PROBLEM_SHEET)
+    sheet, = library_service.question_sets_for_file(managed.id, FileRole.MAIN)
+    question = tracking_service.create_question(sheet.id, "1")
+    attempt = tracking_service.add_attempt(question.id, "correct")
+    tabs = TrackerTabs(tracking_service.database, original)
+    tabs.assign(sheet.id, "assessed")
+    tabs.resize("assessed", 11)
+    old_path = library_service.path_for_file(managed.id)
+    data = old_path.read_bytes()
+    home = HomeScreen(tracking_service, application_paths, library_service=library_service)
+    qtbot.addWidget(home)
+    target = home.module_sections["Second", None].parentWidget().parentWidget()
+    monkeypatch.setattr(QInputDialog, "getText", lambda *a, **kw: ("Waves II", True))
+    monkeypatch.setattr(QMessageBox, "question", lambda *a: QMessageBox.StandardButton.Cancel)
+    home._drop_module(original, target, None)
+    assert old_path.read_bytes() == data
+    monkeypatch.setattr(QMessageBox, "question", lambda *a: QMessageBox.StandardButton.Yes)
+    home._drop_module(original, target, None)
+    qtbot.waitUntil(lambda: ("Second", "Waves II") in home.module_cards)
+    moved = LibraryModule("Second", "Waves II")
+    assert not old_path.exists()
+    assert library_service.path_for_file(managed.id).read_bytes() == data
+    assert library_service.module_for_question_set(sheet.id) == moved
+    assert tracking_service.get_attempt(attempt.id) == attempt
+    assert groups.snapshot()[1] == {("second", "waves ii"): group.id}
+    saved = TrackerTabs(tracking_service.database, moved)
+    assert saved.target(sheet) == "assessed"
+    assert saved.tabs[1].boxes == 11
+
+
+def test_module_order_survives_refresh(qtbot, tracking_service, library_service, application_paths):
+    library_service.create_year("Year 1")
+    for name in ("A", "B", "C"):
+        library_service.create_module("Year 1", name)
+    home = HomeScreen(tracking_service, application_paths, library_service=library_service)
+    qtbot.addWidget(home)
+    area = home.module_sections["Year 1", None]
+    home._drop_module(LibraryModule("Year 1", "C"), area, LibraryModule("Year 1", "A"))
+    home.refresh()
+    assert list(home.module_cards) == [("Year 1", name) for name in ("C", "A", "B")]

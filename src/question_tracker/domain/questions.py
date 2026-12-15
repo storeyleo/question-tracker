@@ -23,24 +23,64 @@ class Question:
     bookmarked: bool = False  # Derived "any bookmark type" summary in persisted views.
 
 
-def next_root_labels(questions: Iterable[Question], count: int) -> tuple[str, ...]:
-    used = {q.local_label for q in questions if q.parent_id is None}
-    labels = []
-    number = 1
-    while len(labels) < count:
-        if str(number) not in used:
-            labels.append(str(number))
-        number += 1
-    return tuple(labels)
-
-
 def roman_label(number: int) -> str:
     result = ""
-    for value, label in ((10, "x"), (9, "ix"), (5, "v"), (4, "iv"), (1, "i")):
+    for value, label in ((1000, "m"), (900, "cm"), (500, "d"), (400, "cd"),
+                         (100, "c"), (90, "xc"), (50, "l"), (40, "xl"),
+                         (10, "x"), (9, "ix"), (5, "v"), (4, "iv"), (1, "i")):
         while number >= value:
             result += label
             number -= value
     return result
+
+
+def letter_label(number: int) -> str:
+    result = ""
+    while number > 0:
+        number, remainder = divmod(number - 1, 26)
+        result = chr(97 + remainder) + result
+    return result
+
+
+@dataclass(frozen=True, slots=True)
+class QuestionCounter:
+    kind: str
+    values: tuple[str, ...] = ()
+
+    def __post_init__(self):
+        if self.kind not in ("numbers", "letters", "LETTERS", "roman", "ROMAN", "custom"):
+            raise ValueError("Unknown question counter")
+        if self.kind == "custom":
+            if not self.values or any(not value.strip() or value != value.strip() or "," in value
+                                      for value in self.values):
+                raise ValueError("Enter a comma-separated list without empty entries")
+            if len(set(self.values)) != len(self.values):
+                raise ValueError("Each custom entry must be unique")
+
+    def available(self, count: int, used=()) -> tuple[str, ...]:
+        """Return up to count unused labels. Custom sequences never wrap."""
+        taken = set(used)
+        if self.kind == "custom":
+            return tuple(value for value in self.values if value not in taken)[:count]
+        formatter = {"numbers": str, "letters": letter_label, "roman": roman_label}[self.kind.lower()]
+        result = []
+        index = 1
+        while len(result) < count:
+            value = formatter(index)
+            if self.kind.isupper():
+                value = value.upper()
+            if value not in taken:
+                result.append(value)
+            index += 1
+        return tuple(result)
+
+
+DEFAULT_COUNTERS = (QuestionCounter("numbers"), QuestionCounter("letters"), QuestionCounter("roman"))
+
+
+def next_root_labels(questions: Iterable[Question], count: int,
+                     counter: QuestionCounter = DEFAULT_COUNTERS[0]) -> tuple[str, ...]:
+    return counter.available(count, (q.local_label for q in questions if q.parent_id is None))
 
 
 def validate_question_structure(questions: Iterable[Question]) -> None:

@@ -227,7 +227,7 @@ def test_split_leaf_transfers_attempt_note_bookmark_and_topics(
     assert updated_child.note == "Important method"
     assert updated_child.bookmarked is True
     assert set(tracking_service.topic_ids_for_question(child.id)) == {
-        second_topic.id,
+        first_topic.id, second_topic.id,
     }
     assert tracking_service.topic_ids_for_question(parent.id) == ()
     assert tracking_service.get_attempt(attempt.id).question_id == child.id
@@ -355,7 +355,7 @@ def test_topics_can_be_renamed_reordered_replaced_and_removed(
         first.id,
     ]
     assert set(tracking_service.topic_ids_for_question(question.id)) == {
-        second.id,
+        first.id, second.id,
     }
 
     tracking_service.remove_topic_assignment(question.id, first.id)
@@ -384,7 +384,7 @@ def test_topic_lifecycle_and_colour_persist_across_service_restart(
         (first.id, "First", DEFAULT_TOPIC_COLOUR),
     ]
     assert set(restarted.topic_ids_for_question(question.id)) == {
-        second.id,
+        first.id, second.id,
     }
 
     restarted.remove_topic_assignment(question.id, first.id)

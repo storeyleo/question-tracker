@@ -8,7 +8,6 @@ from PySide6.QtCore import QItemSelectionModel, QPoint, QTimer, Qt
 from PySide6.QtGui import QUndoStack
 from PySide6.QtWidgets import (
     QDialog,
-    QInputDialog,
     QLabel,
     QLineEdit,
     QMessageBox,
@@ -564,17 +563,14 @@ def test_bookmark_and_question_note_controls_persist(
     library_service: LibraryService,
 ) -> None:
     question_set, questions = _ready_set(tracking_service, 1)
-    monkeypatch.setattr(
-        QInputDialog,
-        "getMultiLineText",
-        lambda *args, **kwargs: ("Remember this method", True),
-    )
     screen = _screen(qtbot, tracking_service, library_service, question_set.id)
     qtbot.mouseClick(screen.bookmark_button, Qt.MouseButton.LeftButton)
     qtbot.mouseClick(
         screen.note_button,
         Qt.MouseButton.LeftButton,
     )
+    screen.question_note.editor.setPlainText("Remember this method")
+    screen.question_note.finish()
 
     question = tracking_service.get_question(questions[0].id)
     assert question.bookmarked is True
@@ -866,3 +862,126 @@ def test_main_window_routes_tracker_back_to_home_with_shared_undo_stack(
     qtbot.mouseClick(back_button, Qt.MouseButton.LeftButton)
 
     assert isinstance(window.centralWidget(), HomeScreen)
+
+
+def test_typing_note_autosaves_as_one_edit(qtbot, tracking_service, library_service):
+    sheet, questions = _ready_set(tracking_service, 2)
+    screen = _screen(qtbot, tracking_service, library_service, sheet.id)
+    qtbot.waitUntil(screen.hasFocus)
+    popup = screen.question_note
+    assert popup.isHidden()
+    qtbot.keyClicks(screen, "x")
+    qtbot.waitUntil(popup.editor.hasFocus)
+    qtbot.keyClicks(popup.editor, "1234")
+    qtbot.keyClick(popup.editor, Qt.Key.Key_Return)
+    qtbot.keyClicks(popup.editor, "y")
+    key = questions[0].id
+    qtbot.waitUntil(lambda: tracking_service.get_question(key).note == "x1234\ny")
+    assert popup.editor.hasFocus()
+    qtbot.keyClicks(popup.editor, "z")
+    qtbot.keyClick(popup.editor, Qt.Key.Key_Escape)
+    assert tracking_service.get_question(key).note == "x1234\nyz"
+    assert not tracking_service.attempts_for_question(key)
+    screen.select_question(questions[1].id)
+    assert popup.isHidden()
+    screen.select_question(key)
+    assert popup.preview.isVisible()
+    assert popup.preview.toPlainText() == "x1234\nyz"
+    assert screen.question_cells[key].findChild(QLabel, "noteFold")
+    screen.undo_stack.undo()
+    assert tracking_service.get_question(key).note == ""
+    assert popup.isHidden()
+    screen.undo_stack.redo()
+    assert popup.preview.toPlainText() == "x1234\nyz"
+
+
+def test_sheet_note_inline_and_math(qtbot, tracking_service, library_service):
+    from question_tracker.ui.notes import SheetNote, NotePreview
+    sheet, _ = _ready_set(tracking_service)
+    screen = _screen(qtbot, tracking_service, library_service, sheet.id)
+    qtbot.waitUntil(screen.hasFocus)
+    header = screen.findChild(SheetNote)
+    qtbot.mouseClick(header, Qt.MouseButton.LeftButton)
+    header.editor.setText("Try $x^2$")
+    qtbot.keyClick(header.editor, Qt.Key.Key_Return)
+    assert tracking_service.get_question_set(sheet.id).general_note == "Try $x^2$"
+    screen.undo_stack.undo()
+    assert tracking_service.get_question_set(sheet.id).general_note == ""
+    preview = NotePreview()
+    qtbot.addWidget(preview)
+    preview.display(r"<raw> $x^2$ and $$\frac{1}{2}$$ then $\invalidcommand$")
+    assert preview.toPlainText().count("\ufffc") == 2
+    assert r"$\invalidcommand$" in preview.toPlainText()
+    assert "<raw>" in preview.toPlainText()
+
+
+def test_note_switch_before_autosave(qtbot, tracking_service, library_service):
+    sheet, questions = _ready_set(tracking_service, 2)
+    screen = _screen(qtbot, tracking_service, library_service, sheet.id)
+    qtbot.waitUntil(screen.hasFocus)
+    qtbot.keyClicks(screen, "a")
+    second = screen.question_cells[questions[1].id]
+    qtbot.mouseClick(second.attempt_stack.findChild(QPushButton), Qt.MouseButton.LeftButton)
+    assert screen.selected_question_id == questions[1].id
+    assert tracking_service.get_question(questions[0].id).note == "a"
+    assert not tracking_service.get_question(questions[1].id).note
+    assert screen.question_note.isHidden()
+    screen.select_question(questions[0].id)
+    qtbot.waitUntil(screen.question_note.preview.isVisible)
+    qtbot.keyClicks(screen, "b")
+    qtbot.keyClick(screen.question_note.editor, Qt.Key.Key_Escape)
+    assert tracking_service.get_question(questions[0].id).note == "ab"
+
+
+def test_shift_click_wrapped_range_and_bulk_actions(qtbot, tracking_service, library_service):
+    service = tracking_service
+    sheet, questions = _ready_set(service, 18)
+    topic = service.create_topic(sheet.id, "Forces")
+    keys = [q.id for q in questions]
+    service.set_question_note(keys[2], "Earlier")
+    screen = _screen(qtbot, service, library_service, sheet.id)
+    screen.resize(510, 620)
+    qtbot.waitUntil(screen.hasFocus)
+
+    def click(index, modifier=Qt.KeyboardModifier.NoModifier):
+        box = screen.question_cells[keys[index]].attempt_stack.findChild(QPushButton)
+        qtbot.mouseClick(box, Qt.MouseButton.LeftButton, modifier)
+
+    click(16)
+    click(1, Qt.KeyboardModifier.ShiftModifier)
+    chosen = tuple(keys[1:17])
+    assert screen.selection.ids == chosen
+    assert all(screen.question_cells[k].is_selected == (k in chosen) for k in keys)
+    assert not screen.history_button.isEnabled()
+    screen.mark_selected(AttemptStatus.CORRECT, advance=True)
+    assert screen.selection.ids == chosen
+    assert all(bool(service.attempts_for_question(k)) == (k in chosen) for k in keys)
+    screen.undo_stack.undo()
+    assert all(not service.attempts_for_question(k) for k in keys)
+    screen.undo_stack.redo()
+    assert all(bool(service.attempts_for_question(k)) == (k in chosen) for k in keys)
+    qtbot.mouseClick(screen.bookmark_button, Qt.MouseButton.LeftButton)
+    assert all(service.get_question(k).bookmarked == (k in chosen) for k in keys)
+    menu = screen.label_button.menu()
+    menu.aboutToShow.emit()
+    menu.actions()[0].trigger()
+    assert all(service.get_question_label(k) == topic for k in chosen)
+    screen.undo_stack.undo()
+    assert all(service.get_question_label(k) is None for k in keys)
+    click(3, Qt.KeyboardModifier.ShiftModifier)
+    assert screen.selection.ids == tuple(keys[3:17])
+    click(1)
+    click(3, Qt.KeyboardModifier.ShiftModifier)
+    click(3, Qt.KeyboardModifier.ControlModifier)
+    assert screen.selection.ids == tuple(keys[1:3])
+    qtbot.keyClicks(screen, "x")
+    screen.question_note.save()
+    qtbot.keyClicks(screen.question_note.editor, "y")
+    screen.question_note.finish()
+    assert service.get_question(keys[1]).note == "xy"
+    assert service.get_question(keys[2]).note == "Earlier\nxy"
+    screen.undo_stack.undo()
+    assert service.get_question(keys[1]).note == ""
+    assert service.get_question(keys[2]).note == "Earlier"
+    click(0)
+    assert screen.selection.ids == (keys[0],)

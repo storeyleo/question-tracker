@@ -141,3 +141,27 @@ def test_apply_from_tracker_preserves_data_selection_module_and_scroll(
     reopened = TrackerScreen(tracking_service, library_service, QUndoStack(), initial_question_set_id=sets[0].id)
     qtbot.addWidget(reopened)
     assert reopened.appearance == changed
+
+
+def test_live_preset_preview_and_cancel_after_apply(qtbot, store, tracking_service, library_service):
+    from question_tracker.ui.tracker_appearance_dialog import PRESETS
+    sheet = tracking_service.create_question_set("problem_sheet", "First", setup_state=SetupState.READY)
+    leaf = tracking_service.create_question(sheet.id, "1")
+    screen = TrackerScreen(tracking_service, library_service, QUndoStack(), initial_question_set_id=sheet.id)
+    qtbot.addWidget(screen)
+    dialog = TrackerAppearanceDialog(screen, settings=store)
+    dialog.appearance_previewed.connect(screen._apply_appearance)
+    dialog.appearance_applied.connect(screen._apply_appearance)
+    dialog._choose_preset(dialog.preset.findText("Comfortable"))
+    qtbot.waitUntil(lambda: screen.appearance == PRESETS["Comfortable"])
+    assert load_tracker_appearance(store) == DEFAULT_APPEARANCE
+    dialog.apply()
+    dialog.sliders["question_box_height"].setValue(32)
+    qtbot.waitUntil(lambda: screen.appearance.question_box_height == 32)
+    from question_tracker.ui.tracker import SquareButton
+    button = screen.question_cells[leaf.id].findChild(SquareButton)
+    assert button.height() == round(32 * 0.6)
+    assert button.width() != button.height()
+    dialog.reject()
+    assert screen.appearance == load_tracker_appearance(store) == PRESETS["Comfortable"]
+    assert screen.selected_question_id == leaf.id

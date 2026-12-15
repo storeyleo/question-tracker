@@ -6,7 +6,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QUndoStack
 from PySide6.QtPdf import QPdfDocument
 from PySide6.QtPdfWidgets import QPdfView
-from PySide6.QtWidgets import QInputDialog, QPlainTextEdit, QPushButton
+from PySide6.QtWidgets import QPlainTextEdit, QPushButton
 
 from question_tracker.application.library_service import LibraryService
 from question_tracker.application.tracking_service import TrackingService
@@ -388,13 +388,18 @@ def test_click_marking_bookmark_note_and_shared_undo_redo(
     tracker.select_question(leaves[1].id)
     qtbot.mouseClick(tracker.bookmark_button, Qt.MouseButton.LeftButton)
     assert tracking_service.get_question(leaves[1].id).bookmarked is True
-    monkeypatch.setattr(
-        QInputDialog,
-        "getMultiLineText",
-        lambda *args, **kwargs: ("Review this method", True),
-    )
     qtbot.mouseClick(tracker.note_button, Qt.MouseButton.LeftButton)
+    tracker.question_note.editor.setPlainText("Review this method")
+    tracker.question_note.finish()
     assert tracking_service.get_question(leaves[1].id).note == "Review this method"
+    tracker.select_question(leaves[0].id)
+    qtbot.keyClicks(tracker, "x")
+    qtbot.waitUntil(tracker.question_note.editor.hasFocus)
+    qtbot.keyClicks(tracker.question_note.editor, "1234")
+    qtbot.keyClick(tracker.question_note.editor, Qt.Key.Key_Escape)
+    assert tracking_service.get_question(leaves[0].id).note == "x1234"
+    assert _attempt_count(tracking_service, leaves[0].id) == 1
+    assert tracker.question_note.preview.isVisible()
 
 
 def test_text_and_numeric_entry_suppress_marking_shortcuts(
@@ -433,7 +438,7 @@ def test_text_and_numeric_entry_suppress_marking_shortcuts(
     assert _attempt_count(tracking_service, leaves[0].id) == 0
 
 
-def test_switching_active_tracker_does_not_change_open_pdfs(
+def test_switching_active_tracker_changes_both_pdfs(
     qtbot,
     tracking_service: TrackingService,
     library_service: LibraryService,
@@ -443,7 +448,7 @@ def test_switching_active_tracker_does_not_change_open_pdfs(
     first_set, _, main_file, references = _create_ready_managed_set(
         tracking_service, library_service, application_paths, pdf_factory
     )
-    second_set, second_leaves, _, _ = _create_ready_managed_set(
+    second_set, second_leaves, second_main, _ = _create_ready_managed_set(
         tracking_service,
         library_service,
         application_paths,
@@ -466,6 +471,10 @@ def test_switching_active_tracker_does_not_change_open_pdfs(
 
     assert workspace.compact_tracker.active_question_set_id == second_set.id
     assert workspace.compact_tracker.selected_question_id == second_leaves[0].id
+    assert workspace.left_pane.current_file_id == second_main.id
+    assert workspace.right_pane.current_file_id is None
+    assert workspace.no_solution.isVisible()
+    selector.setCurrentIndex(selector.findData(first_set.id))
     assert workspace.left_pane.current_file_id == left_id
     assert workspace.right_pane.current_file_id == right_id
 
@@ -499,6 +508,8 @@ def test_narrow_marking_workspace_keeps_splitter_and_both_panes_functional(
         tracking_service, library_service, application_paths, pdf_factory
     )
     window = MainWindow(application_paths, tracking_service, library_service)
+    # Give the PDF workspace the full 540px under test.
+    window.library_dock.close()
     qtbot.addWidget(window)
     window.show_marking(question_set.id)
     workspace = window.centralWidget()
@@ -784,6 +795,8 @@ def test_narrow_pair_keeps_tools_visible_and_preserves_pdf_state(
         tracking_service, library_service, application_paths, pdf_factory
     )
     window = MainWindow(application_paths, tracking_service, library_service)
+    # Give the PDF workspace the full 540px under test.
+    window.library_dock.close()
     qtbot.addWidget(window)
     window.resize(540, 610)
     window.show_marking(sheet.id, leaves[-1].id)
@@ -807,3 +820,64 @@ def test_narrow_pair_keeps_tools_visible_and_preserves_pdf_state(
     assert left.current_page == 1
     assert workspace.selected_question_id == leaves[-1].id
     assert workspace.document_ids == (main.id, solutions[0].id)
+
+
+def test_sheet_change_resets_both_pages_and_clears_manual_override(
+    qtbot, tracking_service, library_service, application_paths, pdf_factory
+):
+    first, _, main, refs = _create_ready_managed_set(
+        tracking_service, library_service, application_paths, pdf_factory
+    )
+    second, _, other, solutions = _create_ready_managed_set(
+        tracking_service, library_service, application_paths, pdf_factory,
+        stem="Waves", references=("First", "Second")
+    )
+    workspace = _workspace(qtbot, tracking_service, library_service, question_set_id=first.id)
+    workspace.side_by_side_button.click()
+    _wait_pdf_ready(qtbot, workspace)
+    left, right = workspace.left_pane, workspace.right_pane
+    left.next_page()
+    right.next_page()
+    selector = workspace.compact_tracker.active_selector
+    selector.setCurrentIndex(selector.findData(second.id))
+    _wait_pdf_ready(qtbot, workspace)
+    assert workspace.document_ids == (other.id, solutions[0].id)
+    assert left.current_page == right.current_page == 0
+    right.open_managed_file(solutions[1].id)
+    workspace.compact_tracker.navigate(1)
+    assert right.current_file_id == solutions[1].id
+    selector.setCurrentIndex(selector.findData(first.id))
+    _wait_pdf_ready(qtbot, workspace)
+    assert workspace.document_ids == (main.id, refs[0].id)
+    assert left.current_page == right.current_page == 0
+
+
+def test_compact_range_selection_and_bookmarks(
+    qtbot, tracking_service, library_service, application_paths, pdf_factory,
+):
+    sheet, leaves, _, _ = _create_ready_managed_set(
+        tracking_service, library_service, application_paths, pdf_factory, references=(),
+    )
+    workspace = _workspace(qtbot, tracking_service, library_service, question_set_id=sheet.id)
+    tracker = workspace.compact_tracker
+    first, second = (q.id for q in leaves[:2])
+    tracker.select_question(first)
+    qtbot.mouseClick(tracker.bookmark_button, Qt.MouseButton.LeftButton)
+    box = tracker.strip.question_cells[second].attempt_stack.findChild(QPushButton)
+    qtbot.mouseClick(box, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.ShiftModifier)
+    assert tracker.selection.ids == (first, second)
+    qtbot.mouseClick(tracker.bookmark_button, Qt.MouseButton.LeftButton)
+    assert all(tracking_service.get_question(k).bookmarked for k in (first, second))
+    tracker.undo_stack.undo()
+    assert tracking_service.get_question(first).bookmarked
+    assert not tracking_service.get_question(second).bookmarked
+    menu = tracker.bookmark_button.menu()
+    menu.aboutToShow.emit()
+    menu.actions()[1].trigger()
+    assert all(len(tracking_service.get_question_bookmarks(k)) == n
+               for k, n in ((first, 2), (second, 1)))
+    tracker.mark_selected(AttemptStatus.CORRECT, advance=True)
+    assert tracker.selection.ids == (first, second)
+    assert all(_attempt_count(tracking_service, k) == 1 for k in (first, second))
+    tracker.undo_stack.undo()
+    assert all(_attempt_count(tracking_service, k) == 0 for k in (first, second))

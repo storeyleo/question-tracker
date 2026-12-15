@@ -7,13 +7,13 @@ from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QKeySequence, QShortcut, QUndoStack
 from PySide6.QtPdf import QPdfDocument
 from PySide6.QtWidgets import (
+    QApplication,
     QCheckBox,
     QComboBox,
     QDialog,
     QFrame,
     QGridLayout,
     QHBoxLayout,
-    QInputDialog,
     QLabel,
     QLayout,
     QMessageBox,
@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
 )
 
 from question_tracker.application.library_service import LibraryError, LibraryService
+from question_tracker.application.tracker_appearance import load_tracker_appearance
 from question_tracker.application.tracker_view import (
     TrackerSnapshot,
     adjacent_leaf_id,
@@ -35,6 +36,7 @@ from question_tracker.application.tracker_view import (
 from question_tracker.application.tracking_service import TrackingService
 from question_tracker.domain.library import FileAvailability, FileRole, LibraryModule
 from question_tracker.domain.tracking import AttemptStatus, SetupState
+from question_tracker.ui.reference_dialog import ReferenceDialog
 from question_tracker.ui.bookmark_controls import (
     BookmarkButton,
     install_bookmark_menu,
@@ -42,22 +44,24 @@ from question_tracker.ui.bookmark_controls import (
 )
 from question_tracker.ui.layout_spacing import CONTROL_SPACING, compact_layout
 from question_tracker.ui.pdf_pane import PdfPane
+from question_tracker.ui.notes import QuestionNote
 from question_tracker.ui.tracker import (
     ATTEMPT_STYLES,
     STATUS_SHORTCUTS,
-    TRACKER_METRICS,
+    TrackerMetrics,
     AttemptEditorDialog,
     HierarchyHeadingLabel,
-    TopicBandLabel,
+    add_label_bands,
     QuestionAttemptsDialog,
     QuestionCell,
     text_entry_has_focus,
 )
+from question_tracker.ui.selection import QuestionSelection, label_button
 from question_tracker.ui.tracker_commands import (
+    push_group,
     AddAttemptCommand,
     DeleteAttemptCommand,
     EditAttemptCommand,
-    EditQuestionNoteCommand,
 )
 
 
@@ -109,21 +113,15 @@ class CompactQuestionStrip(QWidget):
         grid = QGridLayout(content)
         grid.setContentsMargins(0, 0, 0, 0)
         grid.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
-        metrics = TRACKER_METRICS
-        grid.setHorizontalSpacing(_compact_scaled(metrics.horizontal_spacing))
+        metrics = TrackerMetrics(load_tracker_appearance())
+        grid.setHorizontalSpacing(round(metrics.horizontal_spacing * COMPACT_TRACKER_SCALE))
         grid.setVerticalSpacing(_compact_scaled(metrics.vertical_spacing))
 
-        for span in snapshot.topic_spans:
-            label = TopicBandLabel(span.topic.title, span.topic.colour, COMPACT_TRACKER_SCALE)
-            label.setObjectName(
-                f"compactTopicSpan-{span.topic.id}-{span.start_column}-{span.end_column}"
-            )
-            grid.addWidget(label, 0, span.start_column, 1, span.end_column - span.start_column + 1)
-
-        row = int(bool(snapshot.topic_spans))
+        row = add_label_bands(grid, 0, snapshot, range(len(snapshot.columns)),
+                              COMPACT_TRACKER_SCALE, metrics.appearance, "compactTopicSpan")
         depth = 2 if any(column.depth for column in snapshot.columns) else 1
         for index, column in enumerate(snapshot.columns):
-            cell = QuestionCell(column, COMPACT_TRACKER_SCALE, refined=True)
+            cell = QuestionCell(column, COMPACT_TRACKER_SCALE, appearance=metrics.appearance, refined=True)
             cell.selected.connect(self.question_selected)
             cell.attempt_requested.connect(self.attempt_requested)
             cell.details_requested.connect(self.details_requested)
@@ -133,7 +131,7 @@ class CompactQuestionStrip(QWidget):
 
         for heading in snapshot.hierarchy_headings:
             label = HierarchyHeadingLabel(
-                heading.question.local_label, metrics.appearance, COMPACT_TRACKER_SCALE
+                heading.question.local_label, metrics.appearance, COMPACT_TRACKER_SCALE, level=heading.depth
             )
             label.setObjectName(f"compactHierarchyHeading-{heading.question.id}")
             label.setToolTip(heading.visible_label)
@@ -185,6 +183,7 @@ class CompactTrackerWidget(QWidget):
         self.library_service = library_service
         self.undo_stack = undo_stack
         self.active_question_set_id: str | None = None
+        self.selection = QuestionSelection()
         self.selected_question_id: str | None = None
         self.snapshot: TrackerSnapshot | None = None
         self.status_buttons: dict[AttemptStatus, QPushButton] = {}
@@ -259,9 +258,13 @@ class CompactTrackerWidget(QWidget):
         self.bookmark_button = BookmarkButton()
         self.bookmark_button.setObjectName("compactBookmarkButton")
         self.bookmark_button.clicked.connect(self._toggle_bookmark)
+        self.label_button = label_button(self)
         self.note_button = QPushButton("Note")
         self.note_button.setObjectName("compactNoteButton")
-        self.note_button.clicked.connect(self._edit_question_note)
+        self.question_note = QuestionNote(
+            self, lambda: self.strip.question_cells, lambda: self.strip.reveal(self.selected_question_id)
+        )
+        self.note_button.clicked.connect(self.question_note.edit)
         self.history_button = QPushButton("History")
         self.history_button.setObjectName("compactHistoryButton")
         self.history_button.setToolTip("View, edit or delete attempts for the selected question")
@@ -270,13 +273,15 @@ class CompactTrackerWidget(QWidget):
             if self.selected_question_id is not None else None
         )
         actions.addWidget(self.bookmark_button)
+        actions.addWidget(self.label_button)
         actions.addWidget(self.note_button)
         actions.addWidget(self.history_button)
 
         self.strip = CompactQuestionStrip()
         self.strip.setObjectName("compactQuestionStrip")
         self.strip.hide()
-        self.strip.question_selected.connect(self.select_question)
+        self.strip.question_selected.connect(lambda key: self.select_question(
+            key, modifiers=QApplication.keyboardModifiers()))
         self.strip.attempt_requested.connect(self._attempt_requested)
         self.strip.details_requested.connect(self._open_question_attempts)
 
@@ -289,7 +294,7 @@ class CompactTrackerWidget(QWidget):
 
         self._populate_active_selector()
         install_bookmark_menu(self.bookmark_button, service, undo_stack,
-                              lambda: self.selected_question_id, self.refresh)
+                              lambda: self.selection.ids, self.refresh)
         self._set_tracking_enabled(False)
 
     def install_shortcuts(
@@ -299,6 +304,7 @@ class CompactTrackerWidget(QWidget):
         previous_pdf_page: Callable[[], None] | None = None,
         next_pdf_page: Callable[[], None] | None = None,
     ) -> None:
+        self.question_note.setParent(parent)
         actions: dict[str, Callable[[], None]] = {
             "Left": lambda: self.navigate(-1),
             "Right": lambda: self.navigate(1),
@@ -346,6 +352,7 @@ class CompactTrackerWidget(QWidget):
             self.selected_question_id = None
             self.position_label.setText("No active tracker")
             self.progress_label.setText("")
+            self.selection.clear()
             self.strip.render(None, None)
             self._set_tracking_enabled(False)
             return
@@ -358,6 +365,11 @@ class CompactTrackerWidget(QWidget):
         if self.selected_question_id not in question_ids:
             self.selected_question_id = question_ids[0] if question_ids else None
         self.strip.render(self.snapshot, self.selected_question_id)
+        if self.selected_question_id:
+            self.selection.choose(self.selected_question_id, self.snapshot,
+                                  self.strip.question_cells, restore=True)
+        else:
+            self.selection.clear()
         self._update_selected_state()
         progress = self.snapshot.progress
         if progress.mastered:
@@ -370,12 +382,12 @@ class CompactTrackerWidget(QWidget):
         self.progress_label.setToolTip(f"{self.snapshot.attempted_count} of {len(self.snapshot.columns)} attempted")
         self._set_tracking_enabled(self.selected_question_id is not None)
 
-    def select_question(self, question_id: str) -> None:
+    def select_question(self, question_id: str, *, modifiers=Qt.KeyboardModifier.NoModifier) -> None:
         if self.snapshot is None or question_id not in self.strip.question_cells:
             return
+        self.question_note.finish()
+        question_id = self.selection.choose(question_id, self.snapshot, self.strip.question_cells, modifiers)
         self.selected_question_id = question_id
-        for cell_id, cell in self.strip.question_cells.items():
-            cell.set_selected(cell_id == question_id)
         self.strip.reveal(question_id)
         self._update_selected_state()
         self.setFocus(Qt.FocusReason.OtherFocusReason)
@@ -392,10 +404,11 @@ class CompactTrackerWidget(QWidget):
     ) -> None:
         if self.selected_question_id is None:
             return
-        self.undo_stack.push(
-            AddAttemptCommand(self.service, self.selected_question_id, status)
-        )
-        if advance:
+        ids = self.selection.ids
+        push_group(self.undo_stack, f"Mark {len(ids)} questions", [
+            AddAttemptCommand(self.service, key, status) for key in ids
+        ])
+        if advance and len(ids) == 1:
             self.navigate(1)
 
     def _populate_active_selector(self) -> None:
@@ -436,31 +449,31 @@ class CompactTrackerWidget(QWidget):
             if column.question.id == self.selected_question_id
         )
         column = columns[index]
-        self.position_label.setText(column.visible_label)
+        self.position_label.setText(self.selection.caption(column.visible_label))
+        self.history_button.setEnabled(len(self.selection.ids) == 1)
         self.position_label.setToolTip(f"Question {index + 1} of {len(columns)} · {column.visible_label}")
         self.bookmark_button.refresh_state()
         self.note_button.setText("Note ●" if column.question.note else "Note")
-        self.note_button.setToolTip(
-            column.question.note or "Edit selected question note"
-        )
+        self.question_note.select(column.question)
 
     def _set_tracking_enabled(self, enabled: bool) -> None:
-        for button in (*self.status_buttons.values(), self.bookmark_button, self.note_button, self.history_button):
+        for button in (*self.status_buttons.values(), self.bookmark_button, self.label_button, self.note_button, self.history_button):
             button.setEnabled(enabled)
             button.setVisible(enabled)
+        self.history_button.setEnabled(enabled and len(self.selection.ids) == 1)
         self._fit_header()
         self.undo_button.setEnabled(self.undo_stack.canUndo())
         self.redo_button.setEnabled(self.undo_stack.canRedo())
 
     def _fit_header(self) -> None:
         selected = self.selected_question_id is not None
-        actions = self.note_button.sizeHint().width() + self.history_button.sizeHint().width()
+        actions = sum(b.sizeHint().width() for b in (self.label_button, self.note_button, self.history_button))
         narrow = self.width() < 450 + actions
         self.header.setDirection(
             QHBoxLayout.Direction.TopToBottom if narrow else QHBoxLayout.Direction.LeftToRight
         )
         self.bookmark_button.set_compact(
-            self.width() < actions + self.bookmark_button.fontMetrics().horizontalAdvance("★ Other bookmarks") + 193
+            self.isVisible() and self.width() < actions + self.bookmark_button.fontMetrics().horizontalAdvance("★ Other bookmarks") + 193
         )
         self.progress_label.setVisible(selected and (narrow or self.width() >= 660))
         self.position_label.setVisible(selected)
@@ -472,21 +485,11 @@ class CompactTrackerWidget(QWidget):
     def _toggle_bookmark(self) -> None:
         if self.selected_question_id is None:
             return
-        toggle_default_bookmark(self.service, self.undo_stack, self.selected_question_id, self)
+        toggle_default_bookmark(self.service, self.undo_stack, self.selection.ids, self)
 
-    def _edit_question_note(self) -> None:
-        if self.selected_question_id is None:
-            return
-        question = self.service.get_question(self.selected_question_id)
-        note, accepted = QInputDialog.getMultiLineText(
-            self, "Question note", "Note", question.note
-        )
-        if accepted and note != question.note:
-            self.undo_stack.push(
-                EditQuestionNoteCommand(
-                    self.service, question.id, question.note, note
-                )
-            )
+    def keyPressEvent(self, event):
+        if text_entry_has_focus() or not self.question_note.start_typing(event):
+            super().keyPressEvent(event)
 
     def _attempt_requested(self, question_id: str, attempt_id: str) -> None:
         self.select_question(question_id)
@@ -656,6 +659,19 @@ class MarkingWorkspace(QWidget):
             service, library_service, undo_stack
         )
         self.compact_tracker.setObjectName("markingCompactTracker")
+        self.compact_tracker.active_selector.currentIndexChanged.connect(self._sheet_changed)
+        self.no_solution = QWidget()
+        empty = QVBoxLayout(self.no_solution)
+        empty.addStretch()
+        empty.addWidget(QLabel("No solution linked"), 0, Qt.AlignmentFlag.AlignCenter)
+        self.link_solution_button = QPushButton("Link solution…")
+        self.link_solution_button.clicked.connect(self._link_solution)
+        empty.addWidget(self.link_solution_button, 0, Qt.AlignmentFlag.AlignCenter)
+        browse = QPushButton("Browse files")
+        browse.clicked.connect(self.right_pane.show_files)
+        empty.addWidget(browse, 0, Qt.AlignmentFlag.AlignCenter)
+        empty.addStretch()
+        self.right_pane.mode_stack.addWidget(self.no_solution)
         self.compact_tracker.install_shortcuts(
             self,
             previous_pdf_page=lambda: self._navigate_active_pdf(-1),
@@ -698,6 +714,9 @@ class MarkingWorkspace(QWidget):
             self.compact_tracker.set_active_question_set(
                 question_set_id, selected_question_id
             )
+        self._open_sheet_pdf(question_set_id)
+
+    def _open_sheet_pdf(self, question_set_id):
         module = self.library_service.module_for_question_set(question_set_id)
         main_files = self.library_service.files_for_question_set(
             question_set_id, FileRole.MAIN
@@ -708,6 +727,30 @@ class MarkingWorkspace(QWidget):
         )
         if len(main_files) == 1:
             self.left_pane.open_managed_file(main_files[0].id)
+
+    def keyPressEvent(self, event):
+        if text_entry_has_focus() or not self.compact_tracker.question_note.start_typing(event):
+            super().keyPressEvent(event)
+
+    def _sheet_changed(self):
+        sheet_id = self.active_question_set_id
+        if not sheet_id:
+            return
+        self._pending_reference = None
+        self.right_pane.show_files()
+        self.left_pane.show_files()
+        self._open_sheet_pdf(sheet_id)
+        self._set_active_pdf_pane(self.left_pane)
+        if self.side_by_side:
+            self._choose_reference(prefer_first=True)
+
+    def _link_solution(self):
+        ReferenceDialog(self.library_service, self._solution_sheet, self).exec()
+        self.refresh_links()
+
+    def refresh_links(self):
+        if self.side_by_side and self.right_pane.current_file_id is None:
+            self._choose_reference()
 
     def _load_file_context(self, file_id: str) -> None:
         managed_file = self.library_service.get_file(file_id)
@@ -749,13 +792,14 @@ class MarkingWorkspace(QWidget):
             if self.right_pane.current_file_id is not None:
                 self.right_pane.show_files()
 
-    def _choose_reference(self) -> None:
+    def _choose_reference(self, *, prefer_first=False) -> None:
         if self.right_pane.current_file_id is not None:
             return
         if self._pending_reference:
             self.right_pane.open_managed_file(self._pending_reference)
             self._pending_reference = None
             return
+        self.right_pane.show_files()
         file_id = self.left_pane.current_file_id
         sets = self.library_service.question_sets_for_file(file_id, FileRole.MAIN) if file_id else ()
         if len(sets) != 1:
@@ -767,7 +811,10 @@ class MarkingWorkspace(QWidget):
             focus_module=self.library_service.module_for_question_set(sheet_id),
             highlighted_file_ids=(file.id for file in references),
         )
-        if len(references) == 1:
+        if not references:
+            self._solution_sheet = sheet_id
+            self.right_pane.mode_stack.setCurrentWidget(self.no_solution)
+        elif len(references) == 1 or prefer_first:
             self.right_pane.open_managed_file(references[0].id)
 
     def _set_side_by_side(self, enabled: bool) -> None:

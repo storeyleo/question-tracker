@@ -32,7 +32,7 @@ def test_navigation_theme_library_and_history(qtbot, tracking_service, library_s
     window.dark_action.trigger()
     assert home.library_browser.palette().color(QPalette.ColorRole.Base).lightness() < 60
     buttons["Review"].click()
-    assert not window.library_dock.isVisible()
+    assert window.library_dock.isVisible()
     assert buttons["Back"].isEnabled()
     buttons["Back"].click()
     assert window.centralWidget() is home
@@ -67,9 +67,11 @@ def test_resume_workspace_and_menu_commands(qtbot, tracking_service, library_ser
     window.zoom_in.trigger()
     assert tracker.zoom_percent > initial_zoom
     tracker.mark_selected(AttemptStatus.CORRECT)
-    window.undo_action.trigger()
+    assert window.bar.buttons["Undo"].isEnabled()
+    window.bar.buttons["Undo"].click()
     assert not tracking_service.attempts_for_question(questions[1].id)
-    window.redo_action.trigger()
+    assert window.bar.buttons["Redo"].isEnabled()
+    window.bar.buttons["Redo"].click()
     assert len(tracking_service.attempts_for_question(questions[1].id)) == 1
     window.bar.buttons["Marking"].click()
     workspace = window.centralWidget()
@@ -119,7 +121,12 @@ def test_narrow_home_keeps_menus_and_long_names_accessible(
     assert bar.rect().contains(bar.menus.geometry())
     window.dark_action.trigger()
     window.resize(1080, 610)
-    qtbot.waitUntil(lambda: bar.buttons["Tracker"].toolButtonStyle() == Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+    qtbot.waitUntil(lambda: bar.width() >= 1000)
+    assert bar.buttons["Tracker"].toolButtonStyle() == Qt.ToolButtonStyle.ToolButtonIconOnly
+    centre = (bar.buttons["Home"].x() + bar.buttons["Review"].geometry().right()) / 2
+    assert abs(centre - bar.width() / 2) < 3
+    assert bar.menus.geometry().right() < bar.buttons["Back"].x()
+    assert bar.buttons["Redo"].x() > bar.buttons["Review"].x()
     assert bar.buttons["Home"].isChecked()
     window.dark_action.trigger()
 
@@ -159,7 +166,9 @@ def test_library_restores_width_on_startup_only(qtbot, application_paths, tracki
     window.resizeDocks([window.library_dock], [460], Qt.Orientation.Horizontal)
     qtbot.waitUntil(lambda: window.library_dock.width() == 460)
     window.show_review()
-    assert window.library_dock.isHidden()
+    assert window.library_dock.isVisible()
+    assert window.library_dock.width() == 460
+    window.library_dock.close()
     window.show_home()
     assert window.library_dock.isHidden()
     window.close()
@@ -167,3 +176,24 @@ def test_library_restores_width_on_startup_only(qtbot, application_paths, tracki
     qtbot.addWidget(reopened)
     reopened.show()
     qtbot.waitUntil(lambda: reopened.library_dock.isVisible() and reopened.library_dock.width() == 460)
+
+
+def test_library_scroll_and_expansion_survive_navigation(qtbot, application_paths, tracking_service, library_service):
+    library_service.create_year("Year 1")
+    for index in range(10):
+        library_service.create_module("Year 1", f"Module {index}")
+    window = MainWindow(application_paths, tracking_service, library_service)
+    qtbot.addWidget(window)
+    window.show()
+    tree = window.home.library_browser
+    tree._item_clicked(tree.folder_item(("Year 1",)), 1)
+    tree.folder_item(("Year 1", "Module 0")).setExpanded(False)
+    bar = tree.verticalScrollBar()
+    qtbot.waitUntil(lambda: bar.maximum() > 5)
+    bar.setValue(5)
+    window.show_review()
+    window.show_home()
+    assert tree.folder_item(("Year 1",)).isExpanded()
+    assert not tree.folder_item(("Year 1", "Module 0")).isExpanded()
+    assert tree.folder_item(("Year 1", "Module 1")).isExpanded()
+    assert bar.value() == 5

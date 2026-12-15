@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
+    QSpinBox,
     QSplitter,
     QTreeWidget,
     QTreeWidgetItem,
@@ -39,6 +40,7 @@ from question_tracker.domain.library import FileRole
 from question_tracker.domain.questions import (
     Question,
     QuestionStructureError,
+    question_depth,
     visible_question_label,
 )
 from question_tracker.domain.tracking import NoteConflictPolicy, SetupState, Topic
@@ -46,6 +48,7 @@ from question_tracker.ui.colours import contrasting_text_colour
 from question_tracker.ui.dialogs import dialog_layout, divider, form_layout, heading, hint, primary, swatch
 from question_tracker.ui.pdf_pane import PdfPane
 from question_tracker.ui.question_grid import QuestionGrid
+from question_tracker.ui.counter_dialog import CounterDialog
 from question_tracker.ui.quick_builder import QuickBuilderDialog
 
 
@@ -87,7 +90,7 @@ class QuestionEditorDialog(QDialog):
         self.question_tree = QTreeWidget()
         self.question_tree.setObjectName("questionTree")
         self.question_tree.setColumnCount(2)
-        self.question_tree.setHeaderLabels(("Question hierarchy", "Label"))
+        self.question_tree.setHeaderLabels(("Question hierarchy", "Labels"))
         self.question_tree.setAccessibleName("Question hierarchy")
         self.question_tree.header().setStretchLastSection(False)
         self.question_tree.header().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
@@ -141,6 +144,8 @@ class QuestionEditorDialog(QDialog):
         self.grid_button.setChecked(True)
         structure_tools.addWidget(self.grid_button)
         structure_tools.addStretch()
+        self.counters_button = self._button("Counters\u2026", "questionCountersButton", self._edit_counters)
+        structure_tools.addWidget(self.counters_button)
         structure_tools.addWidget(self.quick_builder_button)
         left_layout.addLayout(structure_tools)
         self.question_grid = QuestionGrid()
@@ -192,7 +197,7 @@ class QuestionEditorDialog(QDialog):
         self.topic_list = QListWidget()
         self.topic_list.setObjectName("topicList")
         self.topic_list.setAccessibleName("Question labels")
-        self.topic_list.setToolTip("Ticking a label replaces the previous label for each selected question.")
+        self.topic_list.setToolTip("Tick any labels to apply them. Untick a label to remove only that label.")
         self.topic_list.currentItemChanged.connect(self._topic_selection_changed)
         # One list supports both row selection for edits and checkboxes for assignment.
         self.assignment_list = self.topic_list
@@ -236,6 +241,22 @@ class QuestionEditorDialog(QDialog):
         right_layout.addWidget(self.assignment_heading)
         right_layout.addWidget(self.topic_list, 1)
         right_layout.addLayout(topic_buttons)
+        sizes = QHBoxLayout()
+        self.label_font_size = QSpinBox()
+        self.label_height = QSpinBox()
+        for name, field, minimum, maximum in (
+            ("Font", self.label_font_size, 6, 32), ("Height", self.label_height, 1, 96)
+        ):
+            field.setAccessibleName(f"Label {name.lower()}")
+            field.setRange(minimum - 1, maximum)
+            field.setSpecialValueText("Auto")
+            field.setSuffix(" px")
+            field.setToolTip("Auto uses the global Tracker appearance setting")
+            field.setKeyboardTracking(False)
+            field.valueChanged.connect(self._save_label_sizes)
+            sizes.addWidget(QLabel(name))
+            sizes.addWidget(field, 1)
+        right_layout.addLayout(sizes)
 
         splitter = QSplitter()
         splitter.setHandleWidth(1)
@@ -348,7 +369,8 @@ class QuestionEditorDialog(QDialog):
         if preferred_id is None:
             preferred_id = self._selected_question_id()
         self._questions = self.service.list_questions(self.question_set_id)
-        self.question_grid.reset_questions(self._questions)
+        self.counters = self.service.question_counters(self.question_set_id)
+        self.question_grid.reset_questions(self._questions, self.counters)
         self.question_tree.setVisible(bool(self._questions) or not self.grid_button.isChecked())
         children: dict[str | None, list[Question]] = defaultdict(list)
         for question in self._questions:
@@ -464,6 +486,26 @@ class QuestionEditorDialog(QDialog):
         self.topic_up_button.setEnabled(row > 0)
         self.topic_down_button.setEnabled(0 <= row < self.topic_list.count() - 1)
         self.topic_colour_button.setEnabled(enabled)
+        topic = self._topics[row] if enabled else None
+        for field, value in ((self.label_font_size, topic.font_size if topic else None),
+                             (self.label_height, topic.band_height if topic else None)):
+            with QSignalBlocker(field):
+                field.setEnabled(enabled)
+                field.setValue(value or field.minimum())
+
+    def _save_label_sizes(self):
+        row = self.topic_list.currentRow()
+        if row < 0:
+            return
+
+        def size(field):
+            return None if field.value() == field.minimum() else field.value()
+
+        updated = self._run(lambda: self.service.set_topic_sizes(
+            self._topics[row].id, size(self.label_font_size), size(self.label_height)
+        ))
+        if updated:
+            self._topics = tuple(updated if t.id == updated.id else t for t in self._topics)
 
     def _refresh_assignments(self) -> None:
         selected_ids = self._selected_question_ids()
@@ -502,11 +544,24 @@ class QuestionEditorDialog(QDialog):
         else:
             n = len(selected_leaf_ids)
             target = "this question" if n == 1 else f"{n} questions"
-            text = f"Tick one label for {target}. Select a row to edit it."
+            text = f"Tick labels for {target}. Select a row to edit it."
         self.assignment_heading.setText(text)
 
+    def _edit_counters(self):
+        dialog = CounterDialog(self.service, self.question_set_id, self)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            self._refresh_questions()
+
+    def _suggest_label(self, parent_id):
+        level = question_depth(parent_id, self._questions) if parent_id else 0
+        if level >= len(self.counters):
+            return ""
+        used = (q.local_label for q in self._questions if q.parent_id == parent_id)
+        choices = self.counters[level].available(1, used)
+        return choices[0] if choices else ""
+
     def _add_root(self) -> None:
-        label = self._ask_text("Add root question", "Local label")
+        label = self._ask_text("Add root question", "Local label", self._suggest_label(None))
         if label is None:
             return
         self._run_question_action(
@@ -534,7 +589,8 @@ class QuestionEditorDialog(QDialog):
         question_id = self._selected_question_id()
         if question_id is None:
             return
-        label = self._ask_text("Add sibling question", "Local label")
+        parent_id = self.service.get_question(question_id).parent_id
+        label = self._ask_text("Add sibling question", "Local label", self._suggest_label(parent_id))
         if label is None:
             return
         self._run_question_action(lambda: self.service.add_sibling(question_id, label))
@@ -543,7 +599,7 @@ class QuestionEditorDialog(QDialog):
         question_id = self._selected_question_id()
         if question_id is None:
             return
-        label = self._ask_text("Add child question", "Local label")
+        label = self._ask_text("Add child question", "Local label", self._suggest_label(question_id))
         if label is None:
             return
         self._run_question_action(lambda: self.service.add_child(question_id, label))
@@ -830,9 +886,7 @@ class QuestionEditorDialog(QDialog):
             return
         topic_id = str(item.data(Qt.ItemDataRole.UserRole))
         assigned = item.checkState() == Qt.CheckState.Checked
-        if not assigned:
-            question_ids = tuple(qid for qid in question_ids if topic_id in self.service.topic_ids_for_question(qid))
-        operation = lambda: self.service.set_question_labels(question_ids, topic_id if assigned else None)
+        operation = lambda: self.service.set_topic_assignments(question_ids, topic_id, assigned)
         if self._run(operation, none_is_success=True) is False:
             self._refresh_assignments()
             return

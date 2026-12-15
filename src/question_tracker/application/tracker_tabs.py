@@ -79,6 +79,9 @@ class TrackerTabs:
             self._save([replace(t, name=name) if t.id == key else t for t in self.tabs])
         return key
 
+    def save_widths(self, widths):
+        self._save([replace(tab, boxes=widths[tab.id]) for tab in self.tabs])
+
     def resize(self, key, boxes):
         if boxes < 1:
             raise ValueError("Choose a positive number of boxes.")

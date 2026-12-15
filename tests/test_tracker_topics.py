@@ -27,7 +27,7 @@ def test_topic_rows_and_spans_stay_aligned_across_zoom(
     for index in (0, 1, 4, 5):
         tracking_service.assign_topic(leaves[index].id, first.id)
     for index in (1, 2, 3):
-        tracking_service.assign_topic(leaves[index].id, second.id)
+        tracking_service.set_question_label(leaves[index].id, second.id)
     before = build_tracker_snapshot(tracking_service, question_set.id)
     saved_topics = tracking_service.list_topics(question_set.id)
     assert [(span.topic.id, span.start_column, span.end_column) for span in before.topic_spans] == [
@@ -134,3 +134,56 @@ def test_single_label_band_refreshes_replacement_and_clearing(qtbot, tracking_se
     for leaf in leaves:
         service.set_question_label(leaf.id, None)
     verify(0)
+
+
+@pytest.mark.parametrize("compact", [False, True])
+def test_overlaps_split_only_shared_columns_and_restore_on_undo(
+    qtbot, tracking_service, library_service, compact
+):
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QWidget
+    from question_tracker.ui.marking import MarkingWorkspace
+
+    service = tracking_service
+    sheet = service.create_question_set(QuestionSetKind.PROBLEM_SHEET, "Overlap", setup_state=SetupState.READY)
+    ids = [service.create_question(sheet.id, str(i)).id for i in range(4)]
+    first = service.create_topic(sheet.id, "Forces")
+    second = service.create_topic(sheet.id, "Motion")
+    service.set_topic_sizes(first.id, 12, 40)
+    service.set_topic_sizes(second.id, 10, 40)
+    service.set_topic_assignments(tuple(ids[:3]), first.id, True)
+    service.assign_topic(ids[1], second.id)
+    cls = MarkingWorkspace if compact else tracker.TrackerScreen
+    screen = cls(service, library_service, QUndoStack(), initial_question_set_id=sheet.id)
+    qtbot.addWidget(screen)
+    target = screen.compact_tracker if compact else screen
+    content = target.strip._scroll.widget() if compact else screen.tracker_scroll.widget()
+    shared = content.findChild(QWidget, "stackedLabels")
+    assert content.layout().getItemPosition(content.layout().indexOf(shared))[1:] == (1, 1, 1)
+    split = shared.findChildren(tracker.TopicBandLabel)
+    assert [w.text() for w in split] == ["Forces", "Motion"]
+    assert sum(w.height() for w in split) == shared.height()
+    assert abs(split[0].height() - split[1].height()) <= 1
+    full = [w for w in content.findChildren(tracker.TopicBandLabel) if w.parent() == content]
+    assert len(full) == 2
+    assert all(w.height() == shared.height() for w in full)
+    assert [w.continuation for w in full] == [False, True]
+    target.select_question(ids[0])
+    target.select_question(ids[2], modifiers=Qt.KeyboardModifier.ShiftModifier)
+
+    def toggle(index):
+        menu = target.label_button.menu()
+        menu.aboutToShow.emit()
+        menu.actions()[index].trigger()
+
+    toggle(1)
+    assert all(service.topic_ids_for_question(k) == (first.id, second.id) for k in ids[:3])
+    toggle(0)
+    assert all(service.topic_ids_for_question(k) == (second.id,) for k in ids[:3])
+    toggle(-1)
+    assert all(not service.topic_ids_for_question(k) for k in ids)
+    for _ in range(3):
+        target.undo_stack.undo()
+    assert [service.topic_ids_for_question(k) for k in ids] == [
+        (first.id,), (first.id, second.id), (first.id,), ()
+    ]

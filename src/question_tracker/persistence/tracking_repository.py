@@ -1,9 +1,10 @@
 from __future__ import annotations
 
+import json
 import sqlite3
 from datetime import datetime
 
-from question_tracker.domain.questions import Question
+from question_tracker.domain.questions import DEFAULT_COUNTERS, Question, QuestionCounter
 from question_tracker.domain.tracking import (
     Attempt,
     AttemptStatus,
@@ -19,6 +20,24 @@ class TrackingRepository:
 
     def __init__(self, connection: sqlite3.Connection) -> None:
         self.connection = connection
+
+    def question_counters(self, sheet_id: str) -> tuple[QuestionCounter, ...]:
+        counters = list(DEFAULT_COUNTERS)
+        for level, kind, values in self.connection.execute(
+            "SELECT level, kind, custom_values FROM question_counters WHERE question_set_id=?",
+            (sheet_id,),
+        ):
+            counters[level] = QuestionCounter(kind, tuple(json.loads(values)))
+        return tuple(counters)
+
+    def save_question_counters(self, sheet_id: str, counters: tuple[QuestionCounter, ...]):
+        self.connection.executemany(
+            """INSERT INTO question_counters(question_set_id, level, kind, custom_values)
+               VALUES (?, ?, ?, ?) ON CONFLICT(question_set_id, level) DO UPDATE
+               SET kind=excluded.kind, custom_values=excluded.custom_values""",
+            [(sheet_id, level, counter.kind, json.dumps(counter.values))
+             for level, counter in enumerate(counters)],
+        )
 
     def insert_question_set(self, question_set: QuestionSet, now: str) -> None:
         self.connection.execute(
@@ -81,7 +100,7 @@ class TrackingRepository:
         )
         return tuple((_question_set_from_row(row), row["relative_path"]) for row in rows)
 
-    def review_questions_and_latest(
+    def review_questions_and_attempts(
         self, set_ids: tuple[str, ...],
     ) -> tuple[tuple[Question, ...], tuple[Attempt, ...]]:
         questions: list[Question] = []
@@ -94,14 +113,10 @@ class TrackingRepository:
                 f"SELECT * FROM questions WHERE question_set_id IN ({parameters})", batch,
             ))
             attempts.extend(_attempt_from_row(row) for row in self.connection.execute(
-                f"""SELECT * FROM (
-                    SELECT a.*, ROW_NUMBER() OVER (
-                        PARTITION BY a.question_id
-                        ORDER BY a.occurred_at_utc DESC, a.created_at_utc DESC, a.id DESC
-                    ) AS position
-                    FROM attempts a JOIN questions q ON q.id = a.question_id
+                f"""SELECT a.* FROM attempts a JOIN questions q ON q.id = a.question_id
                     WHERE q.question_set_id IN ({parameters})
-                ) WHERE position = 1""", batch,
+                    ORDER BY a.question_id, a.occurred_at_utc DESC, a.created_at_utc DESC, a.id DESC""",
+                batch,
             ))
         return tuple(questions), tuple(attempts)
 
@@ -252,6 +267,12 @@ class TrackingRepository:
             "UPDATE topics SET colour = ? WHERE id = ?", (colour, topic_id)
         )
 
+    def update_topic_sizes(self, topic_id, font_size, band_height):
+        self.connection.execute(
+            "UPDATE topics SET font_size=?, band_height=? WHERE id=?",
+            (font_size, band_height, topic_id),
+        )
+
     def delete_topic(self, topic_id: str) -> None:
         self.connection.execute("DELETE FROM topics WHERE id = ?", (topic_id,))
 
@@ -263,7 +284,7 @@ class TrackingRepository:
             INSERT INTO question_topics (
                 question_id, topic_id, question_set_id
             ) VALUES (?, ?, ?)
-            ON CONFLICT(question_id) DO UPDATE SET topic_id=excluded.topic_id
+            ON CONFLICT(question_id, topic_id) DO NOTHING
             """,
             (question_id, topic_id, question_set_id),
         )
@@ -277,9 +298,9 @@ class TrackingRepository:
     def topic_ids_for_question(self, question_id: str) -> tuple[str, ...]:
         rows = self.connection.execute(
             """
-            SELECT topic_id FROM question_topics
-            WHERE question_id = ?
-            ORDER BY topic_id
+            SELECT qt.topic_id FROM question_topics qt JOIN topics t ON qt.topic_id=t.id
+            WHERE qt.question_id = ?
+            ORDER BY t.sort_order, t.id
             """,
             (question_id,),
         )
@@ -299,7 +320,7 @@ class TrackingRepository:
             SELECT ?, qt.topic_id, ? FROM question_topics qt
             JOIN topics t ON t.id=qt.topic_id
             WHERE qt.question_id IN ({placeholders})
-            ORDER BY t.sort_order, t.id LIMIT 1
+            ORDER BY t.sort_order, t.id
             """,
             (target_id, question_set_id, *source_ids),
         )
@@ -445,6 +466,8 @@ def _topic_from_row(row: sqlite3.Row) -> Topic:
         title=row["title"],
         sort_order=row["sort_order"],
         colour=row["colour"],
+        font_size=row["font_size"],
+        band_height=row["band_height"],
     )
 
 

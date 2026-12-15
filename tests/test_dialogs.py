@@ -31,8 +31,8 @@ def test_single_label_list_keeps_edit_selection_separate_from_assignment(qtbot, 
     assert dialog.topic_list.item(0).checkState() == Qt.CheckState.Checked
     assert service.topic_ids_for_question(question.id) == (first.id,)
     qtbot.keyClick(dialog.topic_list, Qt.Key.Key_Space)
-    assert service.topic_ids_for_question(question.id) == (second.id,)
-    assert dialog.topic_list.item(0).checkState() == Qt.CheckState.Unchecked
+    assert service.topic_ids_for_question(question.id) == (first.id, second.id)
+    assert dialog.topic_list.item(0).checkState() == Qt.CheckState.Checked
     dialog.topic_up_button.click()
     assert dialog.topic_list.currentRow() == 0
     assert dialog.topic_list.item(0).text() == "Subspaces"

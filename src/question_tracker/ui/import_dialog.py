@@ -43,6 +43,8 @@ class ImportPdfDialog(QDialog):
         self.library_service = library_service
         self.document_type = document_type
         self.imported_file: ManagedFile | None = None
+        self.imported_files = []
+        self.batch = []
         self._modules: tuple[LibraryModule, ...] = ()
 
         label = DOCUMENT_TYPE_LABELS[document_type]
@@ -178,11 +180,18 @@ class ImportPdfDialog(QDialog):
             self.module_combo.setCurrentIndex(module_index)
 
     def _browse_source(self) -> None:
-        filename, _ = QFileDialog.getOpenFileName(
-            self, "Select PDF", "", "PDF files (*.pdf)"
-        )
-        if filename:
-            self.set_source_path(Path(filename))
+        filenames, _ = QFileDialog.getOpenFileNames(self, "Select PDFs", "", "PDF files (*.pdf)")
+        if not filenames:
+            return
+        self.batch = [Path(name) for name in filenames] if len(filenames) > 1 else []
+        self.destination_name_edit.setEnabled(not self.batch)
+        self.import_button.setText("Add PDFs" if self.batch else "Add PDF")
+        if self.batch:
+            self.source_edit.setText(f"{len(self.batch)} PDFs")
+            self.source_edit.setToolTip("\n".join(filenames))
+            self.destination_name_edit.setText("Keep original filenames")
+        else:
+            self.set_source_path(Path(filenames[0]))
 
     def _create_year(self) -> None:
         name, accepted = QInputDialog.getText(self, "Create Year", "Year name")
@@ -213,6 +222,21 @@ class ImportPdfDialog(QDialog):
         self._reload_targets(selected_year=year_name, selected_module=name)
 
     def _import(self) -> None:
+        if self.batch:
+            failed = []
+            for path in self.batch:
+                try:
+                    file = self.library_service.import_pdf(path, self.year_combo.currentText(),
+                        self.module_combo.currentText(), self.document_type)
+                    self.imported_files.append(file)
+                except LibraryError as error:
+                    failed.append(f"{path.name} — {error}")
+            if failed:
+                QMessageBox.warning(self, "Skipped PDFs", "\n".join(failed))
+            if self.imported_files:
+                self.imported_file = self.imported_files[-1]
+                self.accept()
+            return
         source_text = self.source_edit.text()
         if not source_text:
             QMessageBox.warning(self, "Add PDF", "Select a source PDF first.")
@@ -244,4 +268,5 @@ class ImportPdfDialog(QDialog):
         except LibraryError as error:
             QMessageBox.warning(self, "Add PDF", str(error))
             return
+        self.imported_files.append(self.imported_file)
         self.accept()

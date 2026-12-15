@@ -3,7 +3,7 @@ from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt, QTimer, Signal
 from PySide6.QtGui import QPalette
 from PySide6.QtWidgets import QAbstractItemView, QHeaderView, QTableView
 
-from question_tracker.domain.questions import next_root_labels, roman_label
+from question_tracker.domain.questions import DEFAULT_COUNTERS, next_root_labels
 
 
 class QuestionDraft(QAbstractTableModel):
@@ -12,6 +12,8 @@ class QuestionDraft(QAbstractTableModel):
     def __init__(self, parent):
         super().__init__(parent)
         self.labels = next_root_labels((), 100)
+        self.parts = DEFAULT_COUNTERS[1].available(26)
+        self.subparts = DEFAULT_COUNTERS[2].available(20)
         self.rows = []
         self.column = 0
         self.limit = ""
@@ -61,12 +63,15 @@ class QuestionDraft(QAbstractTableModel):
             if col == 0:
                 return self.labels[path[0] - 1]
             if col == 1:
-                return chr(96 + path[1])
-            return roman_label(path[2])
+                return self.parts[path[1] - 1]
+            return self.subparts[path[2] - 1]
 
     def point(self, row, column):
         # Moving down advances siblings at the current depth. Moving right
         # refines the leaf in place. Move left before advancing a parent.
+        if not self.labels:
+            self.limit = "No question counters left. Extend the list in Counters."
+            return
         rows = self.rows[:row + 1]
         self.limit = ""
         # When a diagonal move crosses a row and a column together, first
@@ -80,9 +85,11 @@ class QuestionDraft(QAbstractTableModel):
                 root, part, sub = root or 1, part + 1, 0
             else:
                 root, part, sub = root or 1, part or 1, sub + 1
-            if root > 100 or part > 26 or sub > 20:
+            if root > len(self.labels) or part > len(self.parts) or sub > len(self.subparts):
                 self.limit = ("100 questions per batch" if root > 100 else
-                              "26 parts per question" if part > 26 else "20 subparts per part")
+                              "26 parts per question" if part > 26 else
+                              "20 subparts per part" if sub > 20 else
+                              "Custom list exhausted. Add more entries in Counters.")
                 break
             rows.append((root, part, sub))
         root, part, sub = rows[-1]
@@ -154,16 +161,24 @@ class QuestionGrid(QTableView):
         if self.draft.limit:
             self.edge_scroll.stop()
 
-    def reset_questions(self, questions):
-        self.draft.labels = next_root_labels(questions, 100)
+    def reset_questions(self, questions, counters=DEFAULT_COUNTERS):
         self.clear()
+        self.draft.beginResetModel()
+        self.draft.labels = next_root_labels(questions, 100, counters[0])
+        self.draft.parts = counters[1].available(26)
+        self.draft.subparts = counters[2].available(20)
+        self.draft.endResetModel()
+        self.status.emit(self._guidance())
         self.scrollToTop()
 
     def clear(self):
         self.edge_scroll.stop()
         self.pressed_inside = False
         self.draft.clear()
-        self.status.emit(self.guidance)
+        self.status.emit(self._guidance())
+
+    def _guidance(self):
+        return self.guidance if self.draft.labels else "No question counters left. Extend the list in Counters."
 
     def preview(self, index):
         if not index.isValid():

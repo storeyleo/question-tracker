@@ -9,6 +9,10 @@ from PySide6.QtWidgets import (
 
 
 _PATHS = {
+    "Label": "M3 3h9l10 10-9 9L3 12ZM8 7a1 1 0 1 0 0 2 1 1 0 1 0 0-2",
+    "Link": "M10 14a5 5 0 0 0 7 0l4-4a5 5 0 0 0-7-7l-2 2M14 10a5 5 0 0 0-7 0l-4 4a5 5 0 0 0 7 7l2-2",
+    "Undo": "M9 5l-6 6 6 6M3 11h11a6 6 0 0 1 6 6v2",
+    "Redo": "M15 5l6 6-6 6M21 11H10a6 6 0 0 0-6 6v2",
     "Back": "M20 12H4M11 5l-7 7 7 7",
     "Forward": "M4 12h16M13 5l7 7-7 7",
     "Home": "M3 10l9-7 9 7v10h-6v-7H9v7H3Z",
@@ -79,48 +83,48 @@ class NavigationBar(QFrame):
         self.setObjectName("navigationBar")
         self.buttons = {}
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(12, 7, 12, 7)
-        layout.setSpacing(3)
-        for name in _PATHS:
+        layout.setContentsMargins(8, 6, 8, 6)
+        layout.setSpacing(2)
+        left, middle, right = QHBoxLayout(), QHBoxLayout(), QHBoxLayout()
+        for group in (left, middle, right):
+            group.setSpacing(2)
+        layout.addLayout(left, 1)
+        layout.addLayout(middle)
+        layout.addLayout(right, 1)
+        self.menus = QMenuBar(self)
+        self.menus.setNativeMenuBar(False)
+        self.menus.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
+        left.addWidget(self.menus)
+        right.addStretch()
+        for name in ("Back", "Forward", "Home", "Tracker", "Marking", "Review", "Undo", "Redo"):
             button = QToolButton()
             button.setObjectName("nav" + name)
             button.setText(name)
             button.setAccessibleName(name)
             button.setToolTip(name)
-            button.setIconSize(QSize(16, 16))
+            button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
             button.setCursor(Qt.CursorShape.PointingHandCursor)
-            if name not in ("Back", "Forward"):
-                button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+            if name in ("Back", "Forward"):
+                group = left
+            elif name in ("Undo", "Redo"):
+                group = right
+                button.setEnabled(False)
+            else:
+                group = middle
                 button.setCheckable(True)
-            layout.addWidget(button)
+            size = 20 if group is middle else 17
+            button.setIconSize(QSize(size, size))
+            group.addWidget(button)
             self.buttons[name] = button
-            if name == "Forward":
-                divider = QFrame()
-                divider.setObjectName("navDivider")
-                divider.setFixedSize(1, 18)
-                layout.addSpacing(6)
-                layout.addWidget(divider)
-                layout.addSpacing(6)
-        layout.addStretch()
-        self.menus = QMenuBar(self)
-        self.menus.setNativeMenuBar(False)
-        self.menus.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Preferred)
-        layout.addWidget(self.menus)
+        left.addStretch()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        # Leave the menu bar its full width before Qt starts dropping menu titles.
-        labels = sum(button.fontMetrics().horizontalAdvance(button.text())
-                     for button in self.buttons.values() if button.isCheckable())
-        compact = self.width() < 355 + labels + self.menus.sizeHint().width()
+        self.menus.setFixedWidth(self.menus.sizeHint().width())
+        compact = self.width() < self.menus.sizeHint().width() + 365
         if compact != getattr(self, "_compact", False):
             self._compact = compact
-            self.setStyleSheet("#navigationBar QToolButton { padding: 6px 4px; }" if compact else "")
-        style = (Qt.ToolButtonStyle.ToolButtonIconOnly if compact
-                 else Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-        for button in self.buttons.values():
-            if button.isCheckable() and button.toolButtonStyle() != style:
-                button.setToolButtonStyle(style)
+            self.setStyleSheet("#navigationBar QToolButton { padding: 6px 2px; }" if compact else "")
 
     def update_history(self, history):
         self.buttons["Back"].setEnabled(history.index > 0)
@@ -222,7 +226,7 @@ class NavigationBar(QFrame):
             QTreeWidget#reviewTable::item:hover {{ background: {hover}; }}
             QTreeWidget#reviewTable::item:selected {{ background: {selected}; color: {ink}; }}
             #reviewScreen QHeaderView::section {{
-                color: {muted}; padding: 6px 7px; border-bottom: 1px solid {line};
+                color: {muted}; padding: 6px 7px; border-bottom: 1px solid {line}; border-right: 1px solid {line};
             }}
             #homeHeading {{ font-size: 26px; font-weight: 600; padding-bottom: 6px; }}
             #moduleYearHeading, #moduleGroupHeading, QPushButton#moduleRow {{

@@ -25,6 +25,7 @@ from question_tracker.domain.library import (
 )
 from question_tracker.domain.tracking import QuestionSet, QuestionSetKind, SetupState
 from question_tracker.persistence.database import Database
+from question_tracker.persistence.module_group_repository import ModuleGroupRepository
 from question_tracker.persistence.library_repository import LibraryRepository
 from question_tracker.persistence.tracking_repository import TrackingRepository
 
@@ -110,6 +111,61 @@ class LibraryService:
                 f"Could not create module folder: {year}/{module}"
             ) from error
         return destination
+
+    def move_module(self, module: LibraryModule, target: LibraryModule, group_id: str | None) -> None:
+        """Rename a module directory and rekey its metadata without changing file IDs."""
+        old = (_validate_folder_name(module.year_name), _validate_folder_name(module.module_name))
+        new = (_validate_folder_name(target.year_name), _validate_folder_name(target.module_name))
+        old_key = tuple(part.casefold() for part in old)
+        new_key = tuple(part.casefold() for part in new)
+        source = self._require_directory(*old, description="module")
+        self._require_directory(new[0], description="year")
+        destination = self._safe_path(*new)
+        if source.resolve() != source or destination.parent.resolve() != destination.parent:
+            raise InvalidTargetError("Cannot move modules through linked folders.")
+        if destination.exists() or destination.is_symlink():
+            raise DestinationConflictError("That module folder already exists.")
+        moved = False
+        try:
+            with self.database.transaction() as db:
+                groups = ModuleGroupRepository(db)
+                if group_id is not None:
+                    group = groups.get(group_id)
+                    if not group or group.year_key != new_key[0]:
+                        raise InvalidTargetError("Choose a group in the destination year.")
+                # Missing PDFs retain their identity and follow the folder too.
+                prefix = "/".join(old_key) + "/"
+                target_prefix = "/".join(new_key) + "/"
+                if (db.execute("SELECT 1 FROM managed_files WHERE instr(path_key, ?) = 1",
+                               (target_prefix,)).fetchone()
+                        or db.execute("SELECT 1 FROM tracker_tabs WHERE year_key=? AND module_key=?",
+                                      new_key).fetchone()
+                        or new_key in groups.assignments()):
+                    raise DestinationConflictError("The destination already has saved module data.")
+                files = db.execute("SELECT id, relative_path FROM managed_files WHERE instr(path_key, ?) = 1",
+                                   (prefix,)).fetchall()
+                for file_id, path in files:
+                    relative = PurePosixPath(*new, *PurePosixPath(path).parts[2:])
+                    db.execute("UPDATE managed_files SET relative_path=?, path_key=?, updated_at_utc=? WHERE id=?",
+                               (relative.as_posix(), _path_key(relative), _time_text(), file_id))
+                groups.assign(*old_key, None)
+                groups.assign(*new_key, group_id)
+                # The membership FK spans both keys. Validate after both updates.
+                db.execute("PRAGMA defer_foreign_keys = ON")
+                for table in ("tracker_tabs", "tracker_tab_sheets"):
+                    db.execute(f"UPDATE {table} SET year_key=?, module_key=? WHERE year_key=? AND module_key=?",
+                               (*new_key, *old_key))
+                source.rename(destination)
+                moved = True
+        except Exception as error:
+            if moved:
+                try:
+                    destination.rename(source)
+                except OSError as restore_error:
+                    raise LibraryError(f"Could not restore {source}. The folder is at {destination}.") from restore_error
+            if isinstance(error, (OSError, sqlite3.Error)):
+                raise LibraryError(f"Could not move the module. {error}") from error
+            raise
 
     def scan_library(self) -> LibraryScanResult:
         try:
@@ -342,6 +398,11 @@ class LibraryService:
             siblings.insert(new_index, selected)
             for position, item in enumerate(siblings):
                 repository.update_question_set_order(item.id, position)
+
+    def linked_sheet_ids(self) -> set[str]:
+        with self.database.read() as db:
+            return {row[0] for row in db.execute(
+                "SELECT DISTINCT question_set_id FROM question_set_files WHERE role='reference'")}
 
     def associate_reference(self, question_set_id: str, file_id: str) -> None:
         with self.database.transaction() as connection:
